@@ -1,5 +1,6 @@
 #pragma once
 #include <Windows.h>
+#include <Xinput.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -14,6 +15,16 @@
 #include "ShoulderViewPolicy.hpp"
 
 namespace wuwa_settings {
+inline constexpr int gamepad_panel_default_buttons=XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_THUMB;
+inline constexpr int gamepad_cycle_default_buttons=XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_LEFT_THUMB;
+inline constexpr int gamepad_binding_allowed=XINPUT_GAMEPAD_DPAD_UP|XINPUT_GAMEPAD_DPAD_DOWN|XINPUT_GAMEPAD_DPAD_LEFT|XINPUT_GAMEPAD_DPAD_RIGHT|
+    XINPUT_GAMEPAD_BACK|XINPUT_GAMEPAD_LEFT_THUMB|XINPUT_GAMEPAD_RIGHT_THUMB|XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_SHOULDER|
+    XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_B|XINPUT_GAMEPAD_X|XINPUT_GAMEPAD_Y;
+inline bool valid_gamepad_binding(int mask){
+    if(!mask||(mask&~gamepad_binding_allowed)!=0)return false;
+    int count=0;for(int value=mask;value;value&=value-1)++count;
+    return count>=1&&count<=2;
+}
 // near_clip_tenths is retained for configuration compatibility only: the panel no longer
 // exposes it, so a saved value keeps applying without ever being rewritten by the UI.
 struct Values {
@@ -82,7 +93,47 @@ struct Values {
     bool mecha_camera{true};
     int mecha_intensity{100};
     bool editing_mecha{}; // Snapshot context, never persisted as an option.
+    int gamepad_cycle_buttons{gamepad_cycle_default_buttons};
+    int gamepad_panel_buttons{gamepad_panel_default_buttons};
 };
+inline int gamepad_binding_at(const Values& v,int target){
+    return target==1?v.gamepad_panel_buttons:v.gamepad_cycle_buttons;
+}
+inline bool assign_gamepad_binding_at(Values& v,int target,int mask){
+    if((target!=0&&target!=1)||!valid_gamepad_binding(mask))return false;
+    if(gamepad_binding_at(v,1-target)==mask)return false;
+    if(target==1)v.gamepad_panel_buttons=mask;
+    else v.gamepad_cycle_buttons=mask;
+    return true;
+}
+inline std::wstring describe_gamepad_binding(int mask){
+    struct Part{int bit;const wchar_t* name;};
+    constexpr Part parts[]{
+        {XINPUT_GAMEPAD_LEFT_SHOULDER,L"LB"},{XINPUT_GAMEPAD_RIGHT_SHOULDER,L"RB"},
+        {XINPUT_GAMEPAD_LEFT_THUMB,L"L3"},{XINPUT_GAMEPAD_RIGHT_THUMB,L"R3"},
+        {XINPUT_GAMEPAD_A,L"A"},{XINPUT_GAMEPAD_B,L"B"},{XINPUT_GAMEPAD_X,L"X"},{XINPUT_GAMEPAD_Y,L"Y"},
+        {XINPUT_GAMEPAD_BACK,L"Back"},{XINPUT_GAMEPAD_DPAD_UP,L"↑"},{XINPUT_GAMEPAD_DPAD_DOWN,L"↓"},
+        {XINPUT_GAMEPAD_DPAD_LEFT,L"←"},{XINPUT_GAMEPAD_DPAD_RIGHT,L"→"},{XINPUT_GAMEPAD_START,L"Start"},
+    };
+    std::wstring text;
+    for(const auto& part:parts){
+        if((mask&part.bit)==0)continue;
+        if(!text.empty())text+=L" + ";
+        text+=part.name;
+    }
+    return text.empty()?L"—":text;
+}
+inline wuwa_keys::Binding keyboard_binding_at(const Values& v,int target){
+    return target==1?wuwa_keys::Binding{static_cast<uint32_t>(v.settings_key),static_cast<uint32_t>(v.settings_modifiers)}:
+        wuwa_keys::Binding{static_cast<uint32_t>(v.cycle_key),static_cast<uint32_t>(v.cycle_modifiers)};
+}
+inline bool assign_keyboard_binding_at(Values& v,int target,wuwa_keys::Binding binding){
+    if(target<0||target>1||!wuwa_keys::valid_cycle_binding(binding))return false;
+    if(wuwa_keys::same(binding,keyboard_binding_at(v,1-target)))return false;
+    if(target==1){v.settings_key=static_cast<int>(binding.key);v.settings_modifiers=static_cast<int>(binding.modifiers);}
+    else{v.cycle_key=static_cast<int>(binding.key);v.cycle_modifiers=static_cast<int>(binding.modifiers);}
+    return true;
+}
 inline void set_combat_view_mode(Values& v,int mode) noexcept {
     v.combat_view_mode=std::clamp(mode,0,3);
     v.combat_original=v.combat_view_mode!=0;
@@ -133,9 +184,11 @@ inline std::atomic<bool> dot_eligible{};
 inline std::atomic<int> follow_drift_degrees{};
 // Set by the panel's recenter button; the pipeline consumes it on the next solved frame.
 inline std::atomic<int> recenter_requests{};
-// Set by ManagedViewGuard on L1/LB+L3 rising edge; consumed on the next scene frame.
+// I let ManagedViewGuard set this on the configured cycle chord's rising edge and consume it on the next scene frame.
 inline std::atomic<int> gamepad_cycle_requests{};
 inline std::atomic<bool> gamepad_cycle_allowed{};
+// I publish standalone panel visibility so the managed input filter also applies while both camera modules are off.
+inline std::atomic<bool> settings_panel_visible{};
 // One-shot align to actor facing when entering first person (during black fade).
 inline std::atomic<int> first_person_align_requests{};
 // True when current non-FP camera looks at the character's front (>75 deg from actor heading),
@@ -177,6 +230,8 @@ inline Values bounded(Values v) {
         {static_cast<uint32_t>(v.settings_key),static_cast<uint32_t>(v.settings_modifiers)})){
         v.cycle_key='Z';v.cycle_modifiers=0;v.settings_key=0x7a;v.settings_modifiers=0;
     }
+    if(!valid_gamepad_binding(v.gamepad_cycle_buttons))v.gamepad_cycle_buttons=gamepad_cycle_default_buttons;
+    if(!valid_gamepad_binding(v.gamepad_panel_buttons))v.gamepad_panel_buttons=gamepad_panel_default_buttons;
     v.shoulder_lateral_cm=std::clamp(v.shoulder_lateral_cm,0,60);
     v.soaring_intensity=std::clamp(v.soaring_intensity,0,150);
     v.mecha_intensity=std::clamp(v.mecha_intensity,0,150);
@@ -307,11 +362,15 @@ public:
         mecha_={read(L"MechaDistanceCm",130,70,450),read(L"MechaHeightTenthsCm",100,-250,250),
             read(L"MechaLateralCm",35,0,60),read(L"MechaRight",1)==1,read(L"MechaCenter",0)==1};
         // Repair only the unversioned V0.5 default tuple; retain explicit custom profiles.
-        if(!read(L"DefaultsVersion",0)&&values_.near_clip_tenths==0&&values_.follow_stability==60){
+        const int defaults_version=read(L"DefaultsVersion",0);
+        if(!defaults_version&&values_.near_clip_tenths==0&&values_.follow_stability==60){
             values_.near_clip_tenths=20;values_.follow_stability=100;
             if(!values_.fov)values_.fov=100;
         }
-        if(read(L"DefaultsVersion",0)<2&&values_.near_clip_tenths==1)values_.near_clip_tenths=20;
+        if(defaults_version<2&&values_.near_clip_tenths==1)values_.near_clip_tenths=20;
+        values_.gamepad_cycle_buttons=read(L"GamepadCycleButtons",gamepad_cycle_default_buttons,0,0xffff);
+        values_.gamepad_panel_buttons=read(L"GamepadPanelButtons",gamepad_panel_default_buttons,0,0xffff);
+        values_=bounded(values_);
         if(previous_body!=effective(values_).body_follow_camera||previous_mode!=values_.body_follow_mode)++body_revision_;
         hud_flags_.store(wuwa_settings::hud_flags(values_),std::memory_order_relaxed);
     }
@@ -393,6 +452,8 @@ public:
             WritePrivateProfileStringW(L"FirstPerson",L"FPPaniniStrength",std::to_wstring(values_.fp_panini_strength).c_str(),path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"EnableFirstPerson",values_.enable_first_person?L"1":L"0",path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"EnableShoulder",values_.enable_shoulder?L"1":L"0",path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"GamepadCycleButtons",std::to_wstring(values_.gamepad_cycle_buttons).c_str(),path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"GamepadPanelButtons",std::to_wstring(values_.gamepad_panel_buttons).c_str(),path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"DefaultsVersion",L"2",path_.c_str());
     }
 };

@@ -5,7 +5,9 @@
 #include "PanelCursorControl.hpp"
 #include "DeveloperSettings.hpp"
 #include "AutoSkinStatus.hpp"
+#include "PanelGamepadInput.hpp"
 #include "../../../../../reshade-addon/WuWaCameraGdiExtRenderer.hpp"
+#include <vector>
 
 namespace wuwa_settings {
 class Panel {
@@ -13,6 +15,9 @@ class Panel {
     bool dirty_{},recording_{},invalid_binding_{},languages_open_{};
     static constexpr std::array<const wchar_t*,6> languages{L"简体中文",L"English",L"日本語",L"한국어",L"Русский",L"繁體中文"};
     int recording_target_{};
+    int recording_pad_target_{-1};
+    WORD recording_pad_buttons_{};
+    int hud_map_focus_{0};
     std::array<bool,256> captured_keys_{};
     int drag_{-1};
     bool moving_{},positioned_{},sensory_open_{},eye_advanced_open_{};
@@ -20,6 +25,32 @@ class Panel {
     uint64_t last_visual_{};
     int ext_scroll_y_{0},ext_scroll_max_{0};
     RECT ext_scroll_region_{};
+    // I key controller focus by role instead of index, so rows that appear or
+    // disappear after a toggle never shift the current selection.
+    enum class FocusId {
+        none,LanguageButton,Language0,Language1,Language2,Language3,Language4,Language5,
+        HudEnabled,HudAlways,HudOutCombat,HudDelayMinus,HudDelayPlus,
+        HudScopeNone,HudScopePartial,HudScopeAll,HudScopeCustom,HudMapButton,HudScale,
+        CombatOff,CombatFirstPersonShoulder,CombatFirstPersonOriginal,CombatAllOriginal,
+        GamepadCycle,Soaring,SoaringIntensity,Motorcycle,MotorcycleIntensity,
+        Mecha,MechaIntensity,Diagnostics,
+        FirstPersonEnabled,FirstPersonSensory,DofEnabled,DofStrength,Headbob,ListenerAtEye,Panini,PaniniStrength,
+        DotCrosshair,HideHead,HideHair,EyeLow,EyeMiddle,EyeHigh,EyeAdvanced,
+        EyeForward,EyeVertical,TrialFacing,BodyOff,BodyLimits,BodyFollow,
+        Fov,Shake,IdleTurnSpeed,ViewStable,ViewFollow,ViewFull,
+        ActionCompensation,AttackCompensation,FollowStability,FaceMotion,
+        ShoulderEnabled,ShoulderLeft,ShoulderCenter,ShoulderRight,
+        ShoulderDistance,ShoulderHeight,ShoulderPosition,ShoulderFov,ShoulderFovDefault,
+        ShoulderActionCamera,ShoulderQuickAdjust,ShoulderIdleCinema,ShoulderIdleMinus,ShoulderIdlePlus,
+        CycleDefault,SettingsDefault,CyclePadRecord,CyclePadDefault,SettingsPadRecord,SettingsPadDefault,ResetPage
+    };
+    struct FocusTarget { FocusId id; RECT rect; POINT hit; int drag; };
+    FocusId focus_id_{FocusId::none};
+    POINT focus_center_{};
+    int focus_page_{-1};
+    bool focus_active_{};
+    WORD pad_buttons_{},pad_dirs_{};
+    uint64_t pad_next_repeat_{},pad_dir_start_{};
 #ifdef WUWA_DEVELOPER
     int developer_page_{};bool developer_dirty_{};
 #endif
@@ -88,12 +119,23 @@ public:
         ,developer
 #endif
     };
-    static constexpr int width=520,height=966+module_offset+eye_adv_bar,footer=height-174;
+    static constexpr int width=520,height=966+module_offset+eye_adv_bar;
     static constexpr RECT sensory_button{274,123,486,163};
     static constexpr int sensory_top=216;
     static constexpr int sensory_bottom=sensory_top+260;
     static constexpr int hud_map_width=760,hud_map_height=476;
     static const wchar_t* language_name(int language){return languages[std::clamp(language,0,5)];}
+    static const wchar_t* gamepad_hint(int language){
+        static constexpr std::array<const wchar_t*,6> hints{
+            L"手柄：LB/RB 切页，十字键移动，A 确认/调整，B 返回",
+            L"Pad: LB/RB tabs, D-Pad focus, A select/adjust, B back",
+            L"パッド: LB/RB タブ切替、十字キー移動、A 確認/調整、B 戻る",
+            L"패드: LB/RB 탭, 방향키 이동, A 선택/조절, B 뒤로",
+            L"Геймпад: LB/RB вкладки, D-Pad фокус, A выбор, B назад",
+            L"手把：LB/RB 切換頁籤，十字鍵移動，A 確認/調整，B 返回",
+        };
+        return hints[static_cast<size_t>(std::clamp(language,0,5))];
+    }
     static void reset_page(Values& v,Page page){
         Values defaults{};
         if(page==Page::shoulder){
@@ -143,7 +185,7 @@ public:
         default:return {};
         }
     }
-    static void draw_hud_map(HDC dc){
+    static void draw_hud_map(HDC dc,int focus){
         using Id=wuwa_settings_text::Id;
         const auto v=store.get();
         const auto tr=[&](Id id){return wuwa_settings_text::get(id,v.language);};
@@ -209,16 +251,25 @@ public:
             SetTextColor(dc,!v.immersive_hud?RGB(104,118,134):hidden?RGB(238,245,252):RGB(156,173,192));
             DrawTextW(dc,tr(parts[i]),-1,&tr_box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
         }
+        if(focus>=0&&focus<9){
+            RECT ring=hud_map_item_rect(focus);InflateRect(&ring,3,3);
+            const auto pen=CreatePen(PS_SOLID,2,RGB(101,205,220));
+            const auto old_pen=SelectObject(dc,pen);const auto old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+            RoundRect(dc,ring.left,ring.top,ring.right,ring.bottom,11,11);
+            SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(pen);
+        }
         SelectObject(dc,prior);
         if(title_font)DeleteObject(title_font);if(body_font)DeleteObject(body_font);if(small_font)DeleteObject(small_font);
     }
     static int eye_advanced_offset(const Values& v,bool sensory_open,bool eye_advanced_open){
         return (v.enable_first_person&&v.hide_head&&!sensory_open&&eye_advanced_open)?104:0;
     }
+    // I reserve two extra footer rows for the gamepad shortcut bindings.
+    static constexpr int footer_extra=88,footer_height=174+footer_extra;
     static int page_height(Page page,bool sensory_open=false,bool eye_advanced_open=false){
         if(page==Page::extension)return 744;
-        if(page==Page::general)return hud_layout(store.get()).page_bottom;
-        return page==Page::first_person?(height+eye_advanced_offset(store.get(),sensory_open,eye_advanced_open)):(964+module_offset);
+        if(page==Page::general)return hud_layout(store.get()).page_bottom+footer_extra;
+        return (page==Page::first_person?(height+eye_advanced_offset(store.get(),sensory_open,eye_advanced_open)):(964+module_offset))+footer_extra;
     }
     static const wchar_t* camera_module_title(int lang){
         constexpr std::array<const wchar_t*,6> titles{L"鸣潮相机",L"WuWaCamera",L"鳴潮カメラ",L"명조 카메라",L"Камера WuWa",L"鳴潮相機"};
@@ -237,7 +288,7 @@ private:
     Page last_camera_page_{Page::first_person};
 public:
     // All pages preserve the retained near clip and the other page's settings.
-    static void draw(HDC dc,bool recording=false,bool invalid_binding=false,Page page=Page::first_person,int recording_target=0,bool languages_open=false,int developer_page=0,bool diag_open=false,int ext_scroll_y=0,int* out_ext_scroll_max=nullptr,RECT* out_ext_scroll_region=nullptr,bool sensory_open=false,bool eye_advanced_open=false){
+    static void draw(HDC dc,bool recording=false,bool invalid_binding=false,Page page=Page::first_person,int recording_target=0,bool languages_open=false,int developer_page=0,bool diag_open=false,int ext_scroll_y=0,int* out_ext_scroll_max=nullptr,RECT* out_ext_scroll_region=nullptr,bool sensory_open=false,bool eye_advanced_open=false,bool gamepad_focus=false,int recording_pad_target=-1){
         (void)developer_page;
         using Id=wuwa_settings_text::Id;
         const auto v=store.get();
@@ -245,7 +296,7 @@ public:
         const int eye_adv=eye_advanced_offset(v,sensory_open,eye_advanced_open);
         const auto ext_tabs=wuwa_ext_host::registry.snapshot_tabs();
         if(page==Page::extension&&ext_tabs.empty())page=Page::first_person;
-        const int canvas_height=page_height(page,sensory_open,eye_advanced_open),controls_footer=canvas_height-174;
+        const int canvas_height=page_height(page,sensory_open,eye_advanced_open),controls_footer=canvas_height-footer_height;
         const auto tr=[&](Id id){return wuwa_settings_text::get(id,v.language);};
         RECT area{0,0,width,canvas_height};const auto background=CreateSolidBrush(RGB(21,27,36));
         FillRect(dc,&area,background);DeleteObject(background);SetBkMode(dc,TRANSPARENT);
@@ -554,9 +605,17 @@ public:
         const auto settings_binding=wuwa_keys::describe({static_cast<uint32_t>(v.settings_key),static_cast<uint32_t>(v.settings_modifiers)});
         button(dc,{180,controls_footer+44,402,controls_footer+78},recording&&recording_target==1?tr(Id::record):settings_binding.c_str(),recording&&recording_target==1);
         button(dc,{414,controls_footer+44,486,controls_footer+78},tr(Id::default_key));
+        const auto cycle_pad=describe_gamepad_binding(v.gamepad_cycle_buttons);
+        const auto panel_pad=describe_gamepad_binding(v.gamepad_panel_buttons);
+        label(dc,34,controls_footer+96,tr(Id::gamepad_cycle_binding));
+        button(dc,{180,controls_footer+88,402,controls_footer+122},recording_pad_target==0?tr(Id::record):cycle_pad.c_str(),recording_pad_target==0);
+        button(dc,{414,controls_footer+88,486,controls_footer+122},tr(Id::default_key));
+        label(dc,34,controls_footer+140,tr(Id::gamepad_settings_binding));
+        button(dc,{180,controls_footer+132,402,controls_footer+166},recording_pad_target==1?tr(Id::record):panel_pad.c_str(),recording_pad_target==1);
+        button(dc,{414,controls_footer+132,486,controls_footer+166},tr(Id::default_key));
         SetTextColor(dc,invalid_binding?RGB(243,154,124):RGB(149,169,189));
-        label(dc,34,controls_footer+88,tr(invalid_binding?Id::invalid_key:recording?Id::record_help:Id::shortcut_help));
-        button(dc,{20,controls_footer+114,500,controls_footer+144},tr(Id::reset));
+        label(dc,34,controls_footer+176,invalid_binding?tr(Id::invalid_key):recording_pad_target>=0?tr(Id::gamepad_record_help):recording?tr(Id::record_help):gamepad_focus?gamepad_hint(v.language):tr(Id::shortcut_help));
+        button(dc,{20,controls_footer+202,500,controls_footer+232},tr(Id::reset));
         SetTextColor(dc,RGB(118,140,159));label(dc,24,canvas_height-24,L"by BEILV123");label(dc,375,canvas_height-24,tr(Id::save));
         if(page==Page::general&&languages_open)
             for(int i=0;i<static_cast<int>(languages.size());++i)
@@ -681,8 +740,9 @@ private:
     uint64_t fingerprint()const{
         const auto v=store.get();uint64_t value=1469598103934665603ULL;
         auto add=[&](uint64_t n){value=(value^n)*1099511628211ULL;};
-        for(int n:{v.fov,v.shake,v.follow_stability,v.face_motion,v.shoulder_preset,v.cycle_key,v.cycle_modifiers,v.settings_key,v.settings_modifiers,v.shoulder_distance_cm,v.shoulder_lateral_cm,v.language,v.hud_hide_delay,v.hud_scale,recording_target_})add(static_cast<uint64_t>(n));
+        for(int n:{v.fov,v.shake,v.follow_stability,v.face_motion,v.shoulder_preset,v.cycle_key,v.cycle_modifiers,v.settings_key,v.settings_modifiers,v.shoulder_distance_cm,v.shoulder_lateral_cm,v.language,v.hud_hide_delay,v.hud_scale,recording_target_,recording_pad_target_})add(static_cast<uint64_t>(n));
         add(v.immersive_hud);
+        add(static_cast<uint64_t>(v.gamepad_cycle_buttons));add(static_cast<uint64_t>(v.gamepad_panel_buttons));
         add(v.hud_auto_hide);
         add(v.hud_hide_mode);add(v.hud_hide_guidance);add(v.hud_custom_mask);add(v.eye_height);add(v.eye_custom_offset);add(static_cast<uint64_t>(v.eye_forward_tenths_cm+100));add(static_cast<uint64_t>(v.eye_vertical_tenths_cm+100));add(eye_advanced_open_);add(v.hide_hair);add(v.dot_crosshair);
         add(v.plot_clean_ui);
@@ -741,8 +801,8 @@ private:
 #else
                 ,0
 #endif
-                ,diag_visible(),ext_scroll_y_,&ext_scroll_max_,&ext_scroll_region_,sensory_open_,eye_advanced_open_
-            );RestoreDC(buffer,saved);
+                ,diag_visible(),ext_scroll_y_,&ext_scroll_max_,&ext_scroll_region_,sensory_open_,eye_advanced_open_,focus_active_,recording_pad_target_
+            );if(focus_active_)draw_focus(buffer);RestoreDC(buffer,saved);
             BitBlt(target,0,0,client.right,client.bottom,buffer,0,0,SRCCOPY);SelectObject(buffer,prior);
         }else{
             const int saved=SaveDC(target);SetGraphicsMode(target,GM_ADVANCED);
@@ -753,8 +813,8 @@ private:
 #else
                 ,0
 #endif
-                ,diag_visible(),ext_scroll_y_,&ext_scroll_max_,&ext_scroll_region_,sensory_open_,eye_advanced_open_
-            );RestoreDC(target,saved);
+                ,diag_visible(),ext_scroll_y_,&ext_scroll_max_,&ext_scroll_region_,sensory_open_,eye_advanced_open_,focus_active_,recording_pad_target_
+            );if(focus_active_)draw_focus(target);RestoreDC(target,saved);
         }
         ext_scroll_y_=std::clamp(ext_scroll_y_,0,ext_scroll_max_);
         if(bitmap)DeleteObject(bitmap);if(buffer)DeleteDC(buffer);++paint_count;EndPaint(window_,&ps);
@@ -803,7 +863,8 @@ private:
         store.set(v);dirty_=true;invalidate();
     }
     void click(int x,int y){
-        const int controls_footer=page_height(page_,sensory_open_,eye_advanced_open_)-174;
+        const int controls_footer=page_height(page_,sensory_open_,eye_advanced_open_)-footer_height;
+        if(recording_pad_target_>=0){recording_pad_target_=-1;recording_pad_buttons_=0;invalid_binding_=false;invalidate();}
         if(contains({close_left,14,500,48},x,y)){close();return;}
         if(page_==Page::general){
             if(contains({288,122,486,158},x,y)){languages_open_=!languages_open_;invalidate();return;}
@@ -880,14 +941,20 @@ private:
             recording_target_=y>=controls_footer+44?1:0;recording_=true;invalid_binding_=false;invalidate();return;
         }
         if(contains({414,controls_footer,486,controls_footer+34},x,y)||contains({414,controls_footer+44,486,controls_footer+78},x,y)){
-            const bool settings=y>=controls_footer+44;const auto candidate=wuwa_keys::Binding{settings?0x7aU:static_cast<uint32_t>('Z'),0};
-            const auto other=settings?wuwa_keys::Binding{static_cast<uint32_t>(v.cycle_key),static_cast<uint32_t>(v.cycle_modifiers)}:
-                wuwa_keys::Binding{static_cast<uint32_t>(v.settings_key),static_cast<uint32_t>(v.settings_modifiers)};
-            recording_=false;invalid_binding_=wuwa_keys::same(candidate,other);
-            if(!invalid_binding_){if(settings){v.settings_key=0x7a;v.settings_modifiers=0;}else{v.cycle_key='Z';v.cycle_modifiers=0;}changed=true;}
-            else invalidate();
+            const bool settings=y>=controls_footer+44;recording_=false;
+            const wuwa_keys::Binding candidate{settings?static_cast<uint32_t>(0x7a):static_cast<uint32_t>('Z'),0};
+            invalid_binding_=!assign_keyboard_binding_at(v,settings?1:0,candidate);
+            if(!invalid_binding_)changed=true;else invalidate();
         }
-        else if(contains({20,controls_footer+114,500,controls_footer+144},x,y)){
+        else if(contains({180,controls_footer+88,402,controls_footer+122},x,y)||contains({180,controls_footer+132,402,controls_footer+166},x,y)){
+            recording_pad_target_=y>=controls_footer+132?1:0;recording_pad_buttons_=0;recording_=false;invalid_binding_=false;invalidate();return;
+        }
+        else if(contains({414,controls_footer+88,486,controls_footer+122},x,y)||contains({414,controls_footer+132,486,controls_footer+166},x,y)){
+            const int target=y>=controls_footer+132?1:0;
+            recording_=false;invalid_binding_=!assign_gamepad_binding_at(v,target,target==1?gamepad_panel_default_buttons:gamepad_cycle_default_buttons);
+            if(!invalid_binding_)changed=true;else invalidate();
+        }
+        else if(contains({20,controls_footer+202,500,controls_footer+232},x,y)){
             reset_page(v,page_);
             if(page_==Page::first_person){eye_advanced_open_=false;trial_facing.store(false);}
             changed=true;
@@ -1022,35 +1089,56 @@ private:
             if(!hud_map_window_)return;
         }
         SetWindowTextW(hud_map_window_,wuwa_settings_text::get(wuwa_settings_text::Id::hud_map_title,store.get().language));
+        hud_map_focus_=0;
         position_hud_map();ShowWindow(hud_map_window_,SW_SHOWNOACTIVATE);InvalidateRect(hud_map_window_,nullptr,FALSE);
     }
     void toggle_hud_map(){if(hud_map_visible())close_hud_map();else open_hud_map();}
+    void toggle_hud_map_item(int index){
+        auto v=store.get();
+        if(!v.immersive_hud||v.hud_hide_mode!=3||index<0||index>=9)return;
+        if(index==7)v.plot_clean_ui=!v.plot_clean_ui;
+        else if(index==8)v.hud_custom_mask^=128;
+        else v.hud_custom_mask^=1<<index;
+        store.set(v);dirty_=true;
+        if(hud_map_window_)InvalidateRect(hud_map_window_,nullptr,FALSE);
+        invalidate();
+    }
+    void move_hud_map_focus(WORD dirs){
+        if(hud_map_focus_<0||hud_map_focus_>=9)hud_map_focus_=0;
+        const POINT origin=center_of(hud_map_item_rect(hud_map_focus_));
+        int best=-1;long long best_score=-1;
+        for(int i=0;i<9;++i){
+            if(i==hud_map_focus_)continue;
+            const POINT c=center_of(hud_map_item_rect(i));
+            long long primary{},side{};
+            if(dirs&XINPUT_GAMEPAD_DPAD_UP){primary=static_cast<long long>(origin.y)-c.y;side=static_cast<long long>(c.x)-origin.x;}
+            else if(dirs&XINPUT_GAMEPAD_DPAD_DOWN){primary=static_cast<long long>(c.y)-origin.y;side=static_cast<long long>(c.x)-origin.x;}
+            else if(dirs&XINPUT_GAMEPAD_DPAD_LEFT){primary=static_cast<long long>(origin.x)-c.x;side=static_cast<long long>(c.y)-origin.y;}
+            else if(dirs&XINPUT_GAMEPAD_DPAD_RIGHT){primary=static_cast<long long>(c.x)-origin.x;side=static_cast<long long>(c.y)-origin.y;}
+            else return;
+            if(primary<=4)continue;
+            if(side<0)side=-side;
+            const long long score=primary*primary+side*side*4;
+            if(best_score<0||score<best_score){best_score=score;best=i;}
+        }
+        if(best<0)return;
+        hud_map_focus_=best;
+        if(hud_map_window_)InvalidateRect(hud_map_window_,nullptr,FALSE);
+    }
     void click_hud_map(int x,int y){
         if(contains({664,8,748,44},x,y)){close_hud_map();return;}
-        auto v=store.get();
-        if(!v.immersive_hud||v.hud_hide_mode!=3)return;
-        for(int i=0;i<9;++i){
-            if(contains(hud_map_item_rect(i),x,y)){
-                if(i==7)v.plot_clean_ui=!v.plot_clean_ui;
-                else if(i==8)v.hud_custom_mask^=128;
-                else v.hud_custom_mask^=1<<i;
-                store.set(v);dirty_=true;
-                if(hud_map_window_)InvalidateRect(hud_map_window_,nullptr,FALSE);
-                invalidate();
-                return;
-            }
-        }
+        for(int i=0;i<9;++i)if(contains(hud_map_item_rect(i),x,y)){hud_map_focus_=i;toggle_hud_map_item(i);return;}
     }
     void paint_hud_map(){
         PAINTSTRUCT ps{};const auto dc=BeginPaint(hud_map_window_,&ps);
         RECT client{};GetClientRect(hud_map_window_,&client);
         const auto mem=CreateCompatibleDC(dc);const auto bmp=CreateCompatibleBitmap(dc,hud_map_width,hud_map_height);
         if(mem&&bmp){
-            const auto prev=SelectObject(mem,bmp);draw_hud_map(mem);
+            const auto prev=SelectObject(mem,bmp);draw_hud_map(mem,hud_map_focus_);
             SetStretchBltMode(dc,HALFTONE);
             StretchBlt(dc,0,0,client.right,client.bottom,mem,0,0,hud_map_width,hud_map_height,SRCCOPY);
             SelectObject(mem,prev);
-        }else draw_hud_map(dc);
+        }else draw_hud_map(dc,hud_map_focus_);
         if(bmp)DeleteObject(bmp);if(mem)DeleteDC(mem);
         EndPaint(hud_map_window_,&ps);
     }
@@ -1213,6 +1301,402 @@ private:
 #endif
         return GetForegroundWindow()==owner_&&IsWindowVisible(owner_)&&!IsIconic(owner_);
     }
+    static POINT center_of(const RECT& r){return {(r.left+r.right)/2,(r.top+r.bottom)/2};}
+    const FocusTarget* focused_target(const std::vector<FocusTarget>& targets)const{
+        for(const auto& target:targets)if(target.id==focus_id_)return &target;
+        return nullptr;
+    }
+    static FocusId language_focus_id(int language){
+        static constexpr FocusId ids[]{FocusId::Language0,FocusId::Language1,FocusId::Language2,
+            FocusId::Language3,FocusId::Language4,FocusId::Language5};
+        return ids[static_cast<size_t>(std::clamp(language,0,5))];
+    }
+    std::vector<FocusTarget> focus_targets()const{
+        std::vector<FocusTarget> targets;
+        const auto v=store.get();
+        const auto button=[&](FocusId id,RECT r){targets.push_back({id,r,center_of(r),-1});};
+        const auto slider=[&](FocusId id,RECT r,int drag){targets.push_back({id,r,POINT{},drag});};
+        if(page_==Page::general&&languages_open_){
+            static constexpr FocusId ids[]{FocusId::Language0,FocusId::Language1,FocusId::Language2,
+                FocusId::Language3,FocusId::Language4,FocusId::Language5};
+            for(int i=0;i<6;++i)button(ids[i],{288,162+i*35,486,196+i*35});
+            return targets;
+        }
+        if(page_!=Page::general&&page_!=Page::first_person&&page_!=Page::shoulder)return targets;
+        const int controls_footer=page_height(page_,sensory_open_,eye_advanced_open_)-footer_height;
+        if(page_==Page::general){
+            const auto h=hud_layout(v);
+            button(FocusId::LanguageButton,{288,122,486,158});
+            button(FocusId::HudEnabled,{34,188,486,220});
+            if(v.immersive_hud){
+                button(FocusId::HudAlways,{34,228,254,264});
+                button(FocusId::HudOutCombat,{266,228,486,264});
+                if(v.hud_auto_hide){
+                    button(FocusId::HudDelayMinus,{386,274,432,310});
+                    button(FocusId::HudDelayPlus,{440,274,486,310});
+                }
+                const FocusId scopes[]{FocusId::HudScopeNone,FocusId::HudScopePartial,FocusId::HudScopeAll,FocusId::HudScopeCustom};
+                for(int i=0;i<4;++i)button(scopes[i],{34+i*116,h.mode,34+i*116+104,h.mode+36});
+                if(v.hud_hide_mode==3)button(FocusId::HudMapButton,{34,h.items,486,h.items+40});
+                slider(FocusId::HudScale,{32,h.scale,488,h.scale+44},5);
+            }
+            const FocusId combats[]{FocusId::CombatOff,FocusId::CombatFirstPersonShoulder,
+                FocusId::CombatFirstPersonOriginal,FocusId::CombatAllOriginal};
+            for(int i=0;i<4;++i)button(combats[i],{34+i*116,h.combat+36,34+i*116+104,h.combat+72});
+            button(FocusId::GamepadCycle,{34,h.combat+102,486,h.combat+136});
+            button(FocusId::Soaring,{34,h.soar_row-4,486,h.soar_row+24});
+            if(v.soaring_camera)slider(FocusId::SoaringIntensity,{32,h.soar_sub,488,h.soar_sub+42},11);
+            button(FocusId::Motorcycle,{34,h.motor_row-4,486,h.motor_row+24});
+            if(v.motorcycle_camera)slider(FocusId::MotorcycleIntensity,{32,h.motor_sub,488,h.motor_sub+42},12);
+            button(FocusId::Mecha,{34,h.mecha_row-4,486,h.mecha_row+24});
+            if(v.mecha_camera)slider(FocusId::MechaIntensity,{32,h.mecha_sub,488,h.mecha_sub+42},19);
+            button(FocusId::Diagnostics,{340,h.diag+14,486,h.diag+50});
+        }else if(page_==Page::first_person){
+            const int o=module_offset;
+            const bool fp=v.enable_first_person;
+            button(FocusId::FirstPersonEnabled,{20,116,500,170});
+            if(fp){
+                button(FocusId::FirstPersonSensory,sensory_button);
+                if(sensory_open_){
+                    const int y=sensory_top;
+                    button(FocusId::DofEnabled,{34,y-4,486,y+26});
+                    if(v.fp_autofocus_dof_enabled)slider(FocusId::DofStrength,{32,y+26,488,y+52},14);
+                    slider(FocusId::Headbob,{32,y+82,488,y+130},17);
+                    button(FocusId::ListenerAtEye,{34,y+134,486,y+164});
+                    button(FocusId::Panini,{34,y+170,486,y+200});
+                    if(wuwa_fp_sensory::panini_state.load()!=wuwa_fp_sensory::PaniniState::off)
+                        slider(FocusId::PaniniStrength,{32,y+200,488,y+246},18);
+                }else{
+                    const int eye_adv=eye_advanced_offset(v,sensory_open_,eye_advanced_open_);
+                    const int body_off=eye_adv_bar+eye_adv;
+                    const bool following=v.hide_head||v.body_follow_camera;
+                    const int mode=v.full_head_rotation?2:v.follow_character?1:0;
+                    button(FocusId::DotCrosshair,{308,122+o,486,152+o});
+                    button(FocusId::HideHead,{34,154+o,254,190+o});
+                    button(FocusId::HideHair,{264,154+o,486,190+o});
+                    button(FocusId::EyeLow,{34,222+o,178,258+o});
+                    if(v.hide_head){
+                        button(FocusId::EyeMiddle,{188,222+o,332,258+o});
+                        button(FocusId::EyeHigh,{342,222+o,486,258+o});
+                        button(FocusId::EyeAdvanced,{34,266+o,486,294+o});
+                    }
+                    if(eye_adv>0){
+                        slider(FocusId::EyeForward,{32,306+o,488,344+o},15);
+                        slider(FocusId::EyeVertical,{32,354+o,488,392+o},16);
+                    }
+                    if(following)button(FocusId::TrialFacing,{276,277+o+body_off,486,305+o+body_off});
+                    if(!v.hide_head)button(FocusId::BodyOff,{34,308+o+body_off,178,344+o+body_off});
+                    button(FocusId::BodyLimits,{188,308+o+body_off,332,344+o+body_off});
+                    button(FocusId::BodyFollow,{342,308+o+body_off,486,344+o+body_off});
+                    slider(FocusId::Fov,{32,376+o+body_off,488,418+o+body_off},0);
+                    if(!observer_eye_stabilized.load())slider(FocusId::Shake,{32,420+o+body_off,488,466+o+body_off},1);
+                    if(idle_turn_slider_enabled(v))slider(FocusId::IdleTurnSpeed,
+                        {32,idle_turn_slider_y-28+eye_adv,488,idle_turn_slider_y+14+eye_adv},idle_turn_drag);
+                    button(FocusId::ViewStable,{34,552+o+body_off,178,588+o+body_off});
+                    button(FocusId::ViewFollow,{188,552+o+body_off,332,588+o+body_off});
+                    button(FocusId::ViewFull,{342,552+o+body_off,486,588+o+body_off});
+                    if(mode!=2&&v.hide_head){
+                        button(FocusId::ActionCompensation,{34,626+o+body_off,254,662+o+body_off});
+                        button(FocusId::AttackCompensation,{264,626+o+body_off,486,662+o+body_off});
+                    }
+                    if(mode!=0){
+                        const int smoothing_y=(mode==2?634:676)+o+body_off;
+                        const int amount_y=smoothing_y+44;
+                        slider(FocusId::FollowStability,{32,smoothing_y-30,488,smoothing_y+28},2);
+                        slider(FocusId::FaceMotion,{32,amount_y-30,488,amount_y+28},3);
+                    }
+                }
+            }
+        }else if(page_==Page::shoulder){
+            const int o=module_offset;
+            const bool sh=v.enable_shoulder;
+            button(FocusId::ShoulderEnabled,{20,116,500,170});
+            if(sh){
+                button(FocusId::ShoulderLeft,{34,158+o,178,202+o});
+                button(FocusId::ShoulderCenter,{188,158+o,332,202+o});
+                button(FocusId::ShoulderRight,{342,158+o,486,202+o});
+                slider(FocusId::ShoulderDistance,{32,230+o,488,280+o},6);
+                slider(FocusId::ShoulderHeight,{32,296+o,488,344+o},8);
+                slider(FocusId::ShoulderPosition,{32,362+o,488,410+o},7);
+                button(FocusId::ShoulderFovDefault,{342,440+o,486,472+o});
+                slider(FocusId::ShoulderFov,{32,474+o,488,500+o},9);
+                button(FocusId::ShoulderActionCamera,{34,540+o,486,576+o});
+                button(FocusId::ShoulderQuickAdjust,{34,608+o,486,644+o});
+                button(FocusId::ShoulderIdleCinema,{34,700+o,344,738+o});
+                if(v.shoulder_idle_cinema){
+                    button(FocusId::ShoulderIdleMinus,{354,702+o,392,736+o});
+                    button(FocusId::ShoulderIdlePlus,{448,702+o,486,736+o});
+                }
+            }
+        }
+        button(FocusId::CycleDefault,{414,controls_footer,486,controls_footer+34});
+        button(FocusId::SettingsDefault,{414,controls_footer+44,486,controls_footer+78});
+        button(FocusId::CyclePadRecord,{180,controls_footer+88,402,controls_footer+122});
+        button(FocusId::CyclePadDefault,{414,controls_footer+88,486,controls_footer+122});
+        button(FocusId::SettingsPadRecord,{180,controls_footer+132,402,controls_footer+166});
+        button(FocusId::SettingsPadDefault,{414,controls_footer+132,486,controls_footer+166});
+        button(FocusId::ResetPage,{20,controls_footer+202,500,controls_footer+232});
+        return targets;
+    }
+    void ensure_focus(){
+        const auto targets=focus_targets();
+        const int previous_page=focus_page_;
+        focus_page_=static_cast<int>(page_);
+        if(targets.empty()){focus_id_=FocusId::none;return;}
+        for(const auto& t:targets)if(t.id==focus_id_){focus_center_=center_of(t.rect);return;}
+        const FocusTarget* best{};long long best_distance=-1;
+        if(focus_id_!=FocusId::none&&previous_page==static_cast<int>(page_)){
+            for(const auto& t:targets){
+                const POINT c=center_of(t.rect);
+                const long long dx=static_cast<long long>(c.x)-focus_center_.x;
+                const long long dy=static_cast<long long>(c.y)-focus_center_.y;
+                const long long distance=dx*dx+dy*dy;
+                if(best_distance<0||distance<best_distance){best_distance=distance;best=&t;}
+            }
+        }
+        if(!best)best=&targets.front();
+        focus_id_=best->id;focus_center_=center_of(best->rect);
+    }
+    void step_focus(int delta){
+        ensure_focus();
+        const auto targets=focus_targets();
+        if(targets.empty())return;
+        int index=-1;
+        for(size_t i=0;i<targets.size();++i)if(targets[i].id==focus_id_){index=static_cast<int>(i);break;}
+        if(index<0)return;
+        const int count=static_cast<int>(targets.size());
+        index+=delta;
+        if(index<0||index>=count)return;
+        focus_id_=targets[static_cast<size_t>(index)].id;
+        focus_center_=center_of(targets[static_cast<size_t>(index)].rect);
+        focus_page_=static_cast<int>(page_);
+        focus_active_=true;
+        invalidate();
+    }
+    // I change the displayed value directly because a normalized slider step would leave percent values unchanged or coarse.
+    void nudge_focus_slider(int delta,int speed=1){
+        const auto targets=focus_targets();
+        const auto* current=focused_target(targets);
+        if(!current||current->drag<0)return;
+        auto v=store.get();
+        const int amount=delta*speed;
+        bool changed=false;
+        const auto assign=[&](int& field,int next){if(field!=next){field=next;changed=true;}};
+        switch(current->drag){
+        case 0:{if(!v.enable_first_person)return;assign(v.fov,std::clamp((v.fov?v.fov:75)+amount,50,140));break;}
+        case 1:if(!v.enable_first_person||observer_eye_stabilized.load())return;assign(v.shake,std::clamp(v.shake+amount,0,100));break;
+        case 2:if(!v.enable_first_person)return;assign(v.follow_stability,std::clamp(v.follow_stability+amount,0,100));break;
+        case 3:if(!v.enable_first_person)return;assign(v.face_motion,std::clamp(v.face_motion+amount,0,100));break;
+        case 5:if(!v.immersive_hud)return;assign(v.hud_scale,std::clamp(v.hud_scale+amount,60,120));break;
+        case 6:if(!v.enable_shoulder)return;assign(v.shoulder_distance_cm,std::clamp((v.shoulder_distance_cm?v.shoulder_distance_cm:200)+amount*2,110,300));break;
+        case 7:{if(!v.enable_shoulder)return;
+            const int pos=v.shoulder_center?0:(v.shoulder_right?-1:1)*v.shoulder_lateral_cm*100/60;
+            const int target=std::clamp(pos+amount,-100,100);
+            const int magnitude=target<0?-target:target;
+            const int current_magnitude=pos<0?-pos:pos;
+            const bool outward=magnitude>current_magnitude;
+            int lateral=0,best_diff=101;
+            for(int candidate=0;candidate<=60;++candidate){
+                const int displayed=candidate*100/60;
+                const int diff=displayed>magnitude?displayed-magnitude:magnitude-displayed;
+                if(diff<best_diff||(diff==best_diff&&((outward&&candidate>lateral)||(!outward&&candidate<lateral)))){
+                    lateral=candidate;best_diff=diff;
+                }
+            }
+            const bool center=lateral==0;
+            const bool right=!center&&target<0;
+            if(v.shoulder_lateral_cm!=lateral||v.shoulder_center!=center||(lateral&&v.shoulder_right!=right)){
+                v.shoulder_lateral_cm=lateral;v.shoulder_center=center;if(lateral)v.shoulder_right=right;changed=true;
+            }
+            break;}
+        case 8:if(!v.enable_shoulder)return;assign(v.shoulder_height_tenths_cm,std::clamp(v.shoulder_height_tenths_cm+amount*5,-250,250));break;
+        case 9:{if(!v.enable_shoulder)return;assign(v.shoulder_fov,std::clamp((v.shoulder_fov?v.shoulder_fov:75)+amount,50,120));break;}
+        case 10:{if(!idle_turn_slider_enabled(v))return;
+            if(v.idle_turn_speed_dps==0){if(amount>0)assign(v.idle_turn_speed_dps,90);break;}
+            if(amount<0&&v.idle_turn_speed_dps<=90){assign(v.idle_turn_speed_dps,0);break;}
+            assign(v.idle_turn_speed_dps,std::clamp(v.idle_turn_speed_dps+amount*5,90,540));break;}
+        case 11:if(!v.soaring_camera)return;assign(v.soaring_intensity,std::clamp(v.soaring_intensity+amount,0,150));break;
+        case 12:if(!v.motorcycle_camera)return;assign(v.motorcycle_intensity,std::clamp(v.motorcycle_intensity+amount,0,150));break;
+        case 19:if(!v.mecha_camera)return;assign(v.mecha_intensity,std::clamp(v.mecha_intensity+amount,0,150));break;
+        case 14:{if(!v.fp_autofocus_dof_enabled)return;
+            const int percent=static_cast<int>(std::lround(v.fp_autofocus_dof_strength*100.0f));
+            const int next=std::clamp(percent+amount,10,100);
+            if(next!=percent){v.fp_autofocus_dof_strength=next*.01f;changed=true;}break;}
+        case 17:assign(v.fp_headbob_strength,std::clamp(v.fp_headbob_strength+amount,0,100));break;
+        case 18:{if(wuwa_fp_sensory::panini_state.load()==wuwa_fp_sensory::PaniniState::off)return;
+            const int percent=static_cast<int>(std::lround(v.fp_panini_strength*100.0f));
+            const int next=std::clamp(percent+amount,5,50);
+            if(next!=percent){v.fp_panini_strength=next*.01f;changed=true;}break;}
+        case 15:
+        case 16:{
+            if(!v.enable_first_person||!v.hide_head)return;
+            if(!v.eye_custom_offset){const auto pt=eye_preset_tenths(v.eye_height);v.eye_forward_tenths_cm=pt[0];v.eye_vertical_tenths_cm=pt[1];v.eye_custom_offset=true;changed=true;}
+            if(current->drag==15)assign(v.eye_forward_tenths_cm,std::clamp(v.eye_forward_tenths_cm+amount,eye_forward_min_tenths,eye_forward_max_tenths));
+            else assign(v.eye_vertical_tenths_cm,std::clamp(v.eye_vertical_tenths_cm+amount,eye_vertical_min_tenths,eye_vertical_max_tenths));
+            break;}
+        default:return;
+        }
+        if(!changed)return;
+        store.set(v);dirty_=true;invalidate();focus_active_=true;
+    }
+    void horizontal_focus(int delta,int speed=1){
+        ensure_focus();
+        const auto targets=focus_targets();
+        const auto* current=focused_target(targets);
+        if(!current){step_focus(delta);return;}
+        if(current->drag>=0){nudge_focus_slider(delta,speed);return;}
+        const RECT current_rect=current->rect;
+        const POINT current_center=center_of(current_rect);
+        const FocusTarget* best{};long long best_score=-1;
+        for(const auto& t:targets){
+            if(t.id==current->id)continue;
+            if(!(t.rect.top<=current_rect.bottom&&t.rect.bottom>=current_rect.top))continue;
+            const POINT c=center_of(t.rect);
+            const long long primary=delta>0?static_cast<long long>(c.x)-current_center.x:static_cast<long long>(current_center.x)-c.x;
+            if(primary<=4)continue;
+            const long long cross=c.y>current_center.y?c.y-current_center.y:current_center.y-c.y;
+            const long long score=primary*primary+cross*cross*4;
+            if(best_score<0||score<best_score){best_score=score;best=&t;}
+        }
+        if(best){
+            focus_id_=best->id;focus_center_=center_of(best->rect);focus_page_=static_cast<int>(page_);
+            focus_active_=true;invalidate();
+        }else step_focus(delta);
+    }
+    void apply_direction(WORD dirs,int speed=1){
+        if(dirs&XINPUT_GAMEPAD_DPAD_UP)step_focus(-1);
+        else if(dirs&XINPUT_GAMEPAD_DPAD_DOWN)step_focus(1);
+        else if(dirs&XINPUT_GAMEPAD_DPAD_LEFT)horizontal_focus(-1,speed);
+        else if(dirs&XINPUT_GAMEPAD_DPAD_RIGHT)horizontal_focus(1,speed);
+    }
+    void activate_focus(){
+        ensure_focus();
+        auto targets=focus_targets();
+        const auto* current=focused_target(targets);
+        if(!current)return;
+        focus_active_=true;
+        if(current->drag>=0){nudge_focus_slider(1);return;}
+        const FocusId before=current->id;
+        const POINT hit=current->hit;
+        const bool language_open=languages_open_;
+        click(hit.x,hit.y);
+        if(language_open){
+            if(!languages_open_){focus_id_=FocusId::LanguageButton;focus_page_=static_cast<int>(page_);ensure_focus();}
+            invalidate();return;
+        }
+        if(before==FocusId::LanguageButton&&languages_open_){
+            focus_id_=language_focus_id(store.get().language);
+            focus_page_=static_cast<int>(page_);
+            ensure_focus();invalidate();return;
+        }
+        if(visible()){ensure_focus();invalidate();}
+    }
+    void cycle_page(int delta){
+        static constexpr Page order[3]{Page::general,Page::first_person,Page::shoulder};
+        int index=-1;for(int i=0;i<3;++i)if(order[i]==page_)index=i;
+        const int next=index<0?(delta>0?0:2):(index+delta+3)%3;
+        const Page target=order[next];
+        recording_=false;invalid_binding_=false;languages_open_=false;
+        recording_pad_target_=-1;recording_pad_buttons_=0;
+        if(page_!=target){
+            if(target!=Page::general){close_hud_map();close_diag_window();}
+            page_=target;last_camera_page_=target;
+        }
+        focus_id_=FocusId::none;focus_page_=static_cast<int>(page_);
+        focus_active_=true;ensure_focus();invalidate();
+    }
+    void draw_focus(HDC dc){
+        if(!focus_active_)return;
+        const auto targets=focus_targets();
+        const auto* current=focused_target(targets);
+        if(!current)return;
+        RECT r=current->rect;InflateRect(&r,3,3);
+        const auto pen=CreatePen(PS_SOLID,2,RGB(101,205,220));
+        const auto old_pen=SelectObject(dc,pen);
+        const auto old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+        RoundRect(dc,r.left,r.top,r.right,r.bottom,12,12);
+        SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(pen);
+    }
+public:
+    bool gamepad_recording()const{return recording_pad_target_>=0;}
+    void gamepad_reset(){
+        const bool had_capture=recording_pad_target_>=0;
+        pad_buttons_=0;pad_dirs_=0;pad_next_repeat_=0;pad_dir_start_=0;
+        recording_pad_target_=-1;recording_pad_buttons_=0;
+        if(had_capture)invalid_binding_=false;
+    }
+    void gamepad_adopt(WORD buttons){
+        pad_buttons_=buttons;
+        pad_dirs_=static_cast<WORD>(buttons&(XINPUT_GAMEPAD_DPAD_UP|XINPUT_GAMEPAD_DPAD_DOWN|XINPUT_GAMEPAD_DPAD_LEFT|XINPUT_GAMEPAD_DPAD_RIGHT));
+        pad_next_repeat_=0;pad_dir_start_=0;
+    }
+    void gamepad_update(WORD buttons,uint64_t now){
+        if(!visible()||!owner_active()){
+            const bool had_capture=recording_pad_target_>=0;
+            gamepad_reset();
+            if(had_capture&&visible())invalidate();
+            return;
+        }
+        const WORD pressed=static_cast<WORD>(buttons&~pad_buttons_);
+        pad_buttons_=buttons;
+        if(recording_){
+            if(pressed&XINPUT_GAMEPAD_B){recording_=false;invalid_binding_=false;focus_active_=true;invalidate();}
+            pad_dirs_=0;pad_next_repeat_=0;pad_dir_start_=0;return;
+        }
+        if(recording_pad_target_>=0){
+            if(pressed&XINPUT_GAMEPAD_START){
+                recording_pad_target_=-1;recording_pad_buttons_=0;invalid_binding_=false;invalidate();
+                pad_dirs_=0;pad_next_repeat_=0;pad_dir_start_=0;return;
+            }
+            const WORD added=static_cast<WORD>(pressed&gamepad_binding_allowed);
+            if(added){recording_pad_buttons_|=added;invalid_binding_=false;invalidate();}
+            if(recording_pad_buttons_&&(buttons&gamepad_binding_allowed)==0){
+                auto v=store.get();
+                if(assign_gamepad_binding_at(v,recording_pad_target_,recording_pad_buttons_)){
+                    recording_pad_target_=-1;recording_pad_buttons_=0;invalid_binding_=false;
+                    store.set(v);dirty_=true;invalidate();
+                }else{
+                    recording_pad_buttons_=0;invalid_binding_=true;invalidate();
+                }
+            }
+            pad_dirs_=0;pad_next_repeat_=0;pad_dir_start_=0;return;
+        }
+        if(hud_map_visible()){
+            if(pressed&XINPUT_GAMEPAD_B){close_hud_map();pad_dirs_=0;pad_next_repeat_=0;pad_dir_start_=0;return;}
+            if(pressed&XINPUT_GAMEPAD_LEFT_SHOULDER){focus_active_=true;cycle_page(-1);return;}
+            if(pressed&XINPUT_GAMEPAD_RIGHT_SHOULDER){focus_active_=true;cycle_page(1);return;}
+            if(pressed&XINPUT_GAMEPAD_A){toggle_hud_map_item(hud_map_focus_);return;}
+            const WORD map_dirs=static_cast<WORD>(buttons&(XINPUT_GAMEPAD_DPAD_UP|XINPUT_GAMEPAD_DPAD_DOWN|XINPUT_GAMEPAD_DPAD_LEFT|XINPUT_GAMEPAD_DPAD_RIGHT));
+            if(map_dirs!=pad_dirs_){
+                pad_dirs_=map_dirs;pad_dir_start_=map_dirs?now:0;
+                if(map_dirs){move_hud_map_focus(map_dirs);pad_next_repeat_=now+350;}
+                return;
+            }
+            if(map_dirs&&now>=pad_next_repeat_){move_hud_map_focus(map_dirs);pad_next_repeat_=now+110;}
+            return;
+        }
+        if(pressed&XINPUT_GAMEPAD_B){
+            if(diag_visible()){close_diag_window();return;}
+            if(languages_open_){languages_open_=false;focus_id_=FocusId::LanguageButton;focus_page_=static_cast<int>(page_);invalidate();return;}
+            close();return;
+        }
+        if(pressed&XINPUT_GAMEPAD_LEFT_SHOULDER){focus_active_=true;cycle_page(-1);return;}
+        if(pressed&XINPUT_GAMEPAD_RIGHT_SHOULDER){focus_active_=true;cycle_page(1);return;}
+        if(pressed&XINPUT_GAMEPAD_A){focus_active_=true;activate_focus();return;}
+        const WORD dirs=static_cast<WORD>(buttons&(XINPUT_GAMEPAD_DPAD_UP|XINPUT_GAMEPAD_DPAD_DOWN|XINPUT_GAMEPAD_DPAD_LEFT|XINPUT_GAMEPAD_DPAD_RIGHT));
+        if(dirs!=pad_dirs_){
+            pad_dirs_=dirs;pad_dir_start_=dirs?now:0;
+            if(dirs){focus_active_=true;apply_direction(dirs);pad_next_repeat_=now+350;}
+            return;
+        }
+        if(dirs&&now>=pad_next_repeat_){
+            // I keep the first press at one step and accelerate only after a sustained hold.
+            apply_direction(dirs,now-pad_dir_start_>=3000?5:1);
+            pad_next_repeat_=now+110;
+        }
+    }
+
+private:
     static LRESULT CALLBACK procedure(HWND h,UINT msg,WPARAM key,LPARAM data){
         auto* self=reinterpret_cast<Panel*>(GetWindowLongPtrW(h,GWLP_USERDATA));
         if(msg==WM_NCCREATE){self=static_cast<Panel*>(reinterpret_cast<CREATESTRUCTW*>(data)->lpCreateParams);
@@ -1227,7 +1711,9 @@ private:
         if(msg==WM_ERASEBKGND)return 1;
         if(msg==WM_SETCURSOR){SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));return TRUE;}
         if(msg==WM_PAINT){self->paint();return 0;}
-        if(msg==WM_LBUTTONDOWN){const auto p=self->pointer(data);
+        if(msg==WM_LBUTTONDOWN){
+            if(self->focus_active_){self->focus_active_=false;self->invalidate();}
+            const auto p=self->pointer(data);
             const bool on_peer_pill=
 #ifndef WUWA_DEVELOPER
                 !wuwa_ext_host::registry.snapshot_tabs().empty()&&navigation_at(module_rects,p.x,p.y)>=0;
@@ -1303,17 +1789,12 @@ public:
         if(key==VK_ESCAPE){recording_=false;invalid_binding_=false;}
         else if(key==VK_CONTROL||key==VK_LCONTROL||key==VK_RCONTROL||key==VK_SHIFT||key==VK_LSHIFT||key==VK_RSHIFT||
             key==VK_MENU||key==VK_LMENU||key==VK_RMENU)return true;
-        else if(wuwa_keys::valid_cycle_binding({key,modifiers})){
-            auto v=store.get();const auto other=recording_target_==1?
-                wuwa_keys::Binding{static_cast<uint32_t>(v.cycle_key),static_cast<uint32_t>(v.cycle_modifiers)}:
-                wuwa_keys::Binding{static_cast<uint32_t>(v.settings_key),static_cast<uint32_t>(v.settings_modifiers)};
-            if(wuwa_keys::same({key,modifiers},other))invalid_binding_=true;
-            else{
-                if(recording_target_==1){v.settings_key=static_cast<int>(key);v.settings_modifiers=static_cast<int>(modifiers);}
-                else{v.cycle_key=static_cast<int>(key);v.cycle_modifiers=static_cast<int>(modifiers);}
+        else{
+            auto v=store.get();
+            if(assign_keyboard_binding_at(v,recording_target_,{key,modifiers})){
                 store.set(v);dirty_=true;recording_=invalid_binding_=false;
-            }
-        }else invalid_binding_=true;
+            }else invalid_binding_=true;
+        }
         invalidate();return true;
     }
     bool visible()const{return window_&&IsWindowVisible(window_);}
@@ -1341,7 +1822,7 @@ public:
             break;
         }
     }
-    bool open(HWND owner){
+    bool open(HWND owner,bool from_gamepad=false){
         if(visible())return true;if(owner_!=owner)positioned_=false;owner_=owner;
         if(!window_){
             WNDCLASSW wc{};wc.lpfnWndProc=&procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=class_name;
@@ -1354,12 +1835,17 @@ public:
             last_open_failure=wuwa_panel_cursor::control.acquire_error;
             return false;
         }
+        focus_active_=from_gamepad;
+        if(from_gamepad)ensure_focus();
         last_visual_=fingerprint();ShowWindow(window_,SW_SHOWNOACTIVATE);InvalidateRect(window_,nullptr,FALSE);
+        wuwa_settings::settings_panel_visible.store(true,std::memory_order_release);
         primary_down_=wuwa_panel_cursor::control.primary_down();
         SetTimer(window_,2,16,nullptr);
         SetTimer(window_,1,100,nullptr);return true;
     }
     void close(){
+        wuwa_settings::settings_panel_visible.store(false,std::memory_order_release);
+        focus_active_=false;gamepad_reset();
         close_hud_map();close_diag_window();
         if(!window_)return;recording_=invalid_binding_=languages_open_=false;
         if(GetCapture()==window_)ReleaseCapture();moving_=false;drag_=-1;KillTimer(window_,1);KillTimer(window_,2);ShowWindow(window_,SW_HIDE);
@@ -1369,7 +1855,7 @@ public:
 #endif
     }
     void destroy(){close();if(hud_map_window_){DestroyWindow(hud_map_window_);hud_map_window_=nullptr;}if(diag_window_){DestroyWindow(diag_window_);diag_window_=nullptr;}if(window_){DestroyWindow(window_);window_=nullptr;}}
-    bool toggle(HWND owner){if(visible()){close();return true;}return open(owner);}
+    bool toggle(HWND owner,bool from_gamepad=false){if(visible()){close();return true;}return open(owner,from_gamepad);}
     HWND handle()const{return window_;}
     Page page()const{return page_;}
 };

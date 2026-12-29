@@ -780,10 +780,25 @@ namespace WuWaCamera {
                     quickAdjustFailed = true;
             } catch { quickAdjustFailed = true; }
         }
+        private static readonly int[] GamepadMaskBits={0x0100,0x0200,0x0040,0x0080,0x1000,0x2000,0x4000,0x8000,0x0020,0x0001,0x0002,0x0004,0x0008};
+        private static readonly string[] GamepadMaskNames={"Gamepad_LeftShoulder","Gamepad_RightShoulder","Gamepad_LeftThumbstick","Gamepad_RightThumbstick",
+            "Gamepad_FaceButton_Bottom","Gamepad_FaceButton_Right","Gamepad_FaceButton_Left","Gamepad_FaceButton_Top","Gamepad_Special_Left",
+            "Gamepad_DPad_Up","Gamepad_DPad_Down","Gamepad_DPad_Left","Gamepad_DPad_Right"};
         private static bool IsGamepadKeyDown(string keyName) {
             if (quickAdjustFailed || inputSettingsInstance == null || isInputKeyDown == null) return false;
             object inst = inputSettingsInstance.GetValue(null, null);
             return inst != null && (bool)isInputKeyDown.Invoke(inst, new object[] { keyName });
+        }
+        private static bool GamepadMaskDown(int mask,Func<string,bool> down) {
+            if(mask==0)return false;
+            for(int i=0;i<GamepadMaskBits.Length;i++)
+                if((mask&GamepadMaskBits[i])!=0&&!down(GamepadMaskNames[i]))return false;
+            return true;
+        }
+        private static bool GamepadMaskMapsAction(int mask,string action,Func<string,bool> down,Func<string,string,bool> mapped) {
+            for(int i=0;i<GamepadMaskBits.Length;i++)
+                if((mask&GamepadMaskBits[i])!=0&&down(GamepadMaskNames[i])&&mapped(action,GamepadMaskNames[i]))return true;
+            return false;
         }
         internal sealed class InputChordFilter {
             private static readonly string[] directions={"Gamepad_DPad_Up","Gamepad_DPad_Right","Gamepad_DPad_Down","Gamepad_DPad_Left"};
@@ -797,15 +812,14 @@ namespace WuWaCamera {
                 if(!same||!cycle)cycleActions.Clear();
                 pawn=currentPawn;owner=currentOwner;
             }
-            internal bool Filter(IntPtr currentPawn,IntPtr currentOwner,string action,bool pressed,bool quick,bool cycle,
+            internal bool Filter(IntPtr currentPawn,IntPtr currentOwner,string action,bool pressed,bool quick,bool cycle,int cycleMask,
                                  Func<string,bool> down,Func<string,string,bool> mapped) {
                 RetainScope(currentPawn,currentOwner,quick,cycle);
                 if(!pressed)return quickActions.Remove(action)|cycleActions.Remove(action);
                 if(quickActions.ContainsKey(action)||cycleActions.ContainsKey(action))return true;
-                if((!quick&&!cycle)||!down("Gamepad_LeftShoulder"))return false;
-                const string l3="Gamepad_LeftThumbstick";
-                if(cycle&&down(l3)&&mapped(action,l3)){cycleActions[action]=true;return true;}
-                if(quick)foreach(string direction in directions)
+                if(!quick&&!cycle)return false;
+                if(cycle&&GamepadMaskDown(cycleMask,down)&&GamepadMaskMapsAction(cycleMask,action,down,mapped)){cycleActions[action]=true;return true;}
+                if(quick&&down("Gamepad_LeftShoulder"))foreach(string direction in directions)
                     if(down(direction)&&mapped(action,direction)){quickActions[action]=true;return true;}
                 return false;
             }
@@ -848,12 +862,15 @@ namespace WuWaCamera {
                         BindQuickAdjust();
                         object pawn=character.GetValue(camera),owner=controller.GetValue(camera);
                         if(quickAdjustFailed||pawn==null||owner==null||!AllowGamepadCameraInput())inputChords=null;
-                        else if(inputChords!=null||IsGamepadKeyDown("Gamepad_LeftShoulder")){
-                            if(inputChords==null)inputChords=new InputChordFilter();
-                            IntPtr pawnId=(IntPtr)pawnPointer.GetValue(pawn),ownerId=(IntPtr)controllerPointer.GetValue(owner);
-                            bool quick=follow(pawnId,ownerId,-1,.016f,39)==1,cycle=follow(pawnId,ownerId,-1,.016f,40)==1;
-                            block=inputChords.Filter(pawnId,ownerId,action,pressed,quick,cycle,IsGamepadKeyDown,MappedGamepadAction);
-                            if(!inputChords.HasCaptured)inputChords=null;
+                        else{
+                            int cycleMask=follow(IntPtr.Zero,IntPtr.Zero,0,0,44);
+                            if(inputChords!=null||IsGamepadKeyDown("Gamepad_LeftShoulder")||GamepadMaskDown(cycleMask,IsGamepadKeyDown)){
+                                if(inputChords==null)inputChords=new InputChordFilter();
+                                IntPtr pawnId=(IntPtr)pawnPointer.GetValue(pawn),ownerId=(IntPtr)controllerPointer.GetValue(owner);
+                                bool quick=follow(pawnId,ownerId,-1,.016f,39)==1,cycle=follow(pawnId,ownerId,-1,.016f,40)==1;
+                                block=inputChords.Filter(pawnId,ownerId,action,pressed,quick,cycle,cycleMask,IsGamepadKeyDown,MappedGamepadAction);
+                                if(!inputChords.HasCaptured)inputChords=null;
+                            }
                         }
                     }
                 } catch { inputChords=null; }
@@ -896,12 +913,12 @@ namespace WuWaCamera {
                 if (follow(pawn, owner, -1, dt, 40) != 1) { gamepadCycleL3WasDown = false; return; }
                 BindQuickAdjust();
                 if (gamepadMode == null || !gamepadMode() || quickAdjustFailed || !AllowGamepadCameraInput()) { gamepadCycleL3WasDown = false; return; }
-                bool l1 = IsGamepadKeyDown("Gamepad_LeftShoulder");
-                bool l3 = IsGamepadKeyDown("Gamepad_LeftThumbstick");
-                if (l1 && l3 && !gamepadCycleL3WasDown) {
+                int cycleMask=follow(IntPtr.Zero,IntPtr.Zero,0,0,44);
+                bool chord=GamepadMaskDown(cycleMask,IsGamepadKeyDown);
+                if (chord && !gamepadCycleL3WasDown) {
                     follow(pawn, owner, 1, dt, 40);
                 }
-                gamepadCycleL3WasDown = l3;
+                gamepadCycleL3WasDown = chord;
             } catch { inputChords=null; gamepadCycleL3WasDown = false; }
         }
         private static bool OwnedBackwardInput(object input) {

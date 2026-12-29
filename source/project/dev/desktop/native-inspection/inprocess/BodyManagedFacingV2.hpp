@@ -408,11 +408,18 @@ class Bridge {
     }
     static int __cdecl view_follow(uintptr_t pawn,uintptr_t controller,float requested,float dt,int complete){
         const auto error=GetLastError();int result{};float actual{};
+        if(complete==43){
+            // I keep the standalone panel filtering actions even when no camera module owns a view.
+            SetLastError(error);
+            return wuwa_panel_cursor::control.consumes_actions()?1:0;
+        }
+        if(complete==44){
+            SetLastError(error);
+            return wuwa_settings::store.get().gamepad_cycle_buttons;
+        }
         if(!instance_->view_active_.load(std::memory_order_acquire)){SetLastError(error);return 0;}
         try{
-            if(complete==43){
-                result=wuwa_panel_cursor::control.consumes_actions()?1:0;
-            }else if(complete==42){
+            if(complete==42){
                 wuwa_panel_cursor::control.look_owner.store(controller);
             }else if(complete==41){
                 // Retire a released closing click even if it produced no game action.
@@ -815,6 +822,15 @@ public:
                     view_disabled_=true;view_stage_="DISABLED_BY_USER";changed=true;
                 }else if(want_view&&view_disabled_){
                     view_disabled_=false;view_stage_="WAITING_FOR_VERIFIED_RUNTIME";changed=true;
+                }
+            }
+            if(view_prepared_.load(std::memory_order_acquire)&&!view_faulted_.load(std::memory_order_acquire)&&!want_view){
+                const bool panel_input=wuwa_settings::settings_panel_visible.load(std::memory_order_acquire);
+                if(panel_input){
+                    if(input_action_hook_&&!input_action_hook_.enabled()&&input_action_hook_.safe_enable())changed=true;
+                }else if(input_action_hook_&&input_action_hook_.enabled()&&!view_active_.load(std::memory_order_acquire)){
+                    bool kept=false;(void)input_action_hook_.safe_disable(&kept);
+                    if(!input_action_hook_.enabled())changed=true;
                 }
             }
             if(changed||faulted_||view_faulted_)sync_diagnostics();

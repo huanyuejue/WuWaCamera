@@ -1,6 +1,7 @@
 #pragma once
 #include "FirstPersonSensory.hpp"
 #include "FirstPersonSettings.hpp"
+#include "PanelGamepadInput.hpp"
 #include "WuWaCameraExtensionHost.hpp"
 #include <bitset>
 
@@ -121,23 +122,26 @@ public:
 };
 inline State state;
 
+inline wuwa_keys::Binding binding_at(const wuwa_settings::Values& values,int target){
+    return wuwa_settings::keyboard_binding_at(values,target);
+}
+inline bool assign_binding_at(wuwa_settings::Values& values,int target,wuwa_keys::Binding binding){
+    return wuwa_settings::assign_keyboard_binding_at(values,target,binding);
+}
 inline bool assign_binding(wuwa_settings::Values& values,bool settings,wuwa_keys::Binding binding){
-    const auto other=settings?wuwa_keys::Binding{static_cast<uint32_t>(values.cycle_key),static_cast<uint32_t>(values.cycle_modifiers)}:
-        wuwa_keys::Binding{static_cast<uint32_t>(values.settings_key),static_cast<uint32_t>(values.settings_modifiers)};
-    if(!wuwa_keys::valid_cycle_binding(binding)||wuwa_keys::same(binding,other))return false;
-    if(settings){values.settings_key=static_cast<int>(binding.key);values.settings_modifiers=static_cast<int>(binding.modifiers);}
-    else{values.cycle_key=static_cast<int>(binding.key);values.cycle_modifiers=static_cast<int>(binding.modifiers);}
-    return true;
+    return assign_binding_at(values,settings?1:0,binding);
 }
 
 struct Recording {
     int target{-1};
     bool invalid{};
-    void clear(){target=-1;invalid=false;}
+    int pad_target{-1};
+    WORD pad_buttons{};
+    void clear(){target=-1;invalid=false;pad_target=-1;pad_buttons=0;}
     bool apply(wuwa_settings::Values& values,wuwa_keys::Binding binding){
         if(target<0)return false;
         if(binding.key==VK_ESCAPE){clear();return false;}
-        if(!assign_binding(values,target==1,binding)){invalid=true;return false;}
+        if(!assign_binding_at(values,target,binding)){invalid=true;return false;}
         clear();
         return true;
     }
@@ -1127,6 +1131,43 @@ class Renderer {
         end_card();
         return changed;
     }
+    bool gamepad_binding_row(Values& v,int target,Id label){
+        bool changed{};
+        const float avail=has_custom_draw()?ImGui::GetContentRegionAvail().x:440.0f;
+        const float gap=8.0f,def_w=78.0f,label_w=148.0f,row_h=32.0f;
+        const float key_w=(std::max)(110.0f,avail-label_w-def_w-gap*2.0f);
+        ImGui::PushID(300+target);
+        const auto name=utf8(wuwa_settings::describe_gamepad_binding(wuwa_settings::gamepad_binding_at(v,target)).c_str());
+        const int fallback=target==1?wuwa_settings::gamepad_panel_default_buttons:wuwa_settings::gamepad_cycle_default_buttons;
+        if(has_custom_draw()){
+            const ImVec2 row=ImGui::GetCursorScreenPos();
+            ImGui::SetCursorScreenPos(ImVec2(row.x,row.y+7.0f));
+            label_text(label);
+            ImGui::SetCursorScreenPos(ImVec2(row.x+label_w+gap,row.y));
+            if(pill_button("##padbind",recording_.pad_target==target?text(Id::record):name.c_str(),key_w,row_h,recording_.pad_target==target,true)){
+                recording_.clear();
+                recording_.pad_target=target;
+            }
+            ImGui::SameLine(0.0f,gap);
+            if(pill_button("##paddef",text(Id::default_key),def_w,row_h,false,true)){
+                recording_.clear();
+                const bool accepted=wuwa_settings::assign_gamepad_binding_at(v,target,fallback);
+                changed|=accepted;recording_.invalid=!accepted;
+            }
+            vspace(2.0f);
+        }else{
+            note(label);
+            if(ImGui::Button(recording_.pad_target==target?text(Id::record):name.c_str())){recording_.clear();recording_.pad_target=target;}
+            ImGui::SameLine();
+            if(ImGui::Button(text(Id::default_key))){
+                recording_.clear();
+                const bool accepted=wuwa_settings::assign_gamepad_binding_at(v,target,fallback);
+                changed|=accepted;recording_.invalid=!accepted;
+            }
+        }
+        ImGui::PopID();
+        return changed;
+    }
     bool bindings(Values& v){
         bool changed{};
         const float avail=has_custom_draw()?ImGui::GetContentRegionAvail().x:440.0f;
@@ -1163,8 +1204,9 @@ class Renderer {
                 }
             }
             ImGui::PopID();
+            changed|=gamepad_binding_row(v,i,settings?Id::gamepad_settings_binding:Id::gamepad_cycle_binding);
         }
-        note(recording_.invalid?Id::invalid_key:recording_.target>=0?Id::record_help:Id::shortcut_help,
+        note(recording_.invalid?Id::invalid_key:recording_.pad_target>=0?Id::gamepad_record_help:recording_.target>=0?Id::record_help:Id::shortcut_help,
             recording_.invalid?Colors::status_err:Colors::text_muted);
         return changed;
     }
@@ -1190,9 +1232,26 @@ public:
         if(revision_!=revision){recording_.clear();revision_=revision;}
     }
     bool recording()const{return recording_.target>=0;}
+    bool gamepad_recording()const{return recording_.pad_target>=0;}
     void record_key(wuwa_keys::Binding binding){
         auto v=wuwa_settings::store.get();
         if(recording_.apply(v,binding))save(v);
+    }
+    void record_gamepad(WORD buttons){
+        if(recording_.pad_target<0)return;
+        if(buttons&XINPUT_GAMEPAD_START){recording_.clear();return;}
+        const WORD allowed=static_cast<WORD>(wuwa_settings::gamepad_binding_allowed);
+        const WORD added=static_cast<WORD>(buttons&allowed);
+        if(added){recording_.pad_buttons|=added;recording_.invalid=false;}
+        if(recording_.pad_buttons&&(buttons&allowed)==0){
+            auto v=wuwa_settings::store.get();
+            if(wuwa_settings::assign_gamepad_binding_at(v,recording_.pad_target,recording_.pad_buttons)){
+                recording_.pad_target=-1;recording_.pad_buttons=0;recording_.invalid=false;
+                save(v);
+            }else{
+                recording_.pad_buttons=0;recording_.invalid=true;
+            }
+        }
     }
     void draw_gdi_open_notice(){
         sync();
@@ -1229,6 +1288,7 @@ public:
     }
     void draw_settings_contents(HWND window){
         sync();
+        if(recording_.pad_target>=0){static wuwa_panel_pad::Source source;record_gamepad(source.poll());}
         auto v=wuwa_settings::store.get();
         refresh_language(v.language);
         const bool framed=has_custom_draw();

@@ -2,6 +2,7 @@
 #include "NativeDesktopBridge.hpp"
 #include "FirstPersonFadeState.hpp"
 #include "ViewSwitchFade.hpp"
+#include <array>
 #include <atomic>
 #ifdef WUWA_SETTINGS_PANEL
 #include "FirstPersonPanel.hpp"
@@ -9,6 +10,7 @@
 #include "ShoulderZoom.hpp"
 #include "IdleShowcaseDirector.hpp"
 #include "AttackPreviewInput.hpp"
+#include "PanelGamepadInput.hpp"
 #ifdef WUWA_BODY_MOVE_ARBITRATION
 #include "BodyMoveInput.hpp"
 #endif
@@ -20,6 +22,9 @@
 namespace wuwa_window {
 inline constexpr UINT cleanup_message=WM_APP+0x53a;
 inline constexpr LPARAM cleanup_cookie=0x57555741;
+#ifdef WUWA_SETTINGS_PANEL
+inline constexpr UINT_PTR gamepad_timer=0x57574131;
+#endif
 #ifdef WUWA_CONTINUOUS_SHOULDER
 inline constexpr bool continuous=true;
 inline constexpr uint64_t session_limit_ms=600000;
@@ -43,6 +48,8 @@ struct Context {
     std::atomic<bool> panel_failed{false};
     std::atomic<uint64_t> look_input_tick{};
     std::atomic<bool> raw_mouse_seen{false};
+    wuwa_panel_pad::Source gamepad_;
+    bool gamepad_combo_{};
     int cinema_mouse_x{},cinema_mouse_y{};
     bool cinema_mouse_known{};
     std::atomic<int> free_look_mouse_x{},free_look_mouse_y{};
@@ -281,9 +288,49 @@ inline bool settings_input_ready(){
 }
 inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM data);
 
+#ifdef WUWA_SETTINGS_PANEL
+inline void toggle_settings_panel(Context& ctx,HWND window,bool from_gamepad){
+    ctx.clear_panel_input();
+    wuwa_overlay_panel::state.close(window);
+    ctx.panel_failed=!ctx.panel.toggle(window,from_gamepad);
+    settings_owner=ctx.panel_failed.load()?nullptr:window;
+    wuwa_overlay_panel::state.gdi(ctx.panel.handle());
+    if(ctx.panel_open())ctx.release_body();
+}
+inline bool gamepad_binding_down(int mask,WORD buttons){
+    return mask!=0&&(buttons&static_cast<WORD>(mask))==static_cast<WORD>(mask);
+}
+// I keep the hotkey on a dedicated owner-window timer so it stays alive without
+// depending on a camera module being enabled or on the game reporting a gamepad input action.
+inline void poll_settings_gamepad(Context& ctx,HWND window){
+    if(!ctx.enabled.load()||!window||!IsWindow(window)){ctx.gamepad_combo_=false;return;}
+    const WORD buttons=ctx.gamepad_.poll();
+    const auto panel_binding=static_cast<WORD>(wuwa_settings::store.get().gamepad_panel_buttons);
+    const bool combo=gamepad_binding_down(static_cast<int>(panel_binding),buttons);
+    constexpr WORD panel_navigation=static_cast<WORD>(XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_B|XINPUT_GAMEPAD_LEFT_SHOULDER|
+        XINPUT_GAMEPAD_RIGHT_SHOULDER|XINPUT_GAMEPAD_DPAD_UP|XINPUT_GAMEPAD_DPAD_DOWN|XINPUT_GAMEPAD_DPAD_LEFT|XINPUT_GAMEPAD_DPAD_RIGHT);
+    // I let the panel keep its navigation keys when a summon binding contains only controls the panel already consumes.
+    const bool navigation_only=(panel_binding&static_cast<WORD>(~panel_navigation))==0;
+    bool opened=false;
+    if(combo&&!ctx.gamepad_combo_&&!ctx.panel.gamepad_recording()&&ctx.foreground()&&
+       !(ctx.panel.visible()&&navigation_only)&&(ctx.panel.visible()||!wuwa_overlay_panel::state.input_active(window))){
+        const bool was_visible=ctx.panel.visible();
+        toggle_settings_panel(ctx,window,true);
+        opened=!was_visible&&ctx.panel.visible();
+    }
+    ctx.gamepad_combo_=combo;
+    // I seed the state because the summoning chord includes LB, which is also a tab key;
+    // otherwise opening the panel would immediately page away from the first view.
+    if(opened)ctx.panel.gamepad_adopt(buttons);
+    const auto now=GetTickCount64();
+    ctx.panel.gamepad_update(buttons,now);
+}
+#endif
+
 inline bool restore_on_owner(Context& ctx) {
     settings_owner=nullptr;
 #ifdef WUWA_SETTINGS_PANEL
+    if(ctx.window.load())KillTimer(ctx.window.load(),gamepad_timer);
     wuwa_overlay_panel::state.owner(nullptr);
     ctx.panel.destroy();
     wuwa_panel_cursor::control.stop();
@@ -310,6 +357,9 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
     try {
         if (message==WM_NCDESTROY) { (void)restore_on_owner(*ctx); }
         else if (ctx->enabled.load()) {
+#ifdef WUWA_SETTINGS_PANEL
+            if(message==WM_TIMER&&key==gamepad_timer){poll_settings_gamepad(*ctx,window);return 0;}
+#endif
             const bool key_down=message==WM_KEYDOWN || message==WM_SYSKEYDOWN;
 #ifdef WUWA_SETTINGS_PANEL
             if(key_down||message==WM_MOUSEWHEEL||message==WM_MOUSEHWHEEL||message==WM_LBUTTONDOWN||
@@ -498,14 +548,7 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
                 }
 #endif
 #ifdef WUWA_SETTINGS_PANEL
-                if(result.mode==-4){
-                    ctx->clear_panel_input();
-                    wuwa_overlay_panel::state.close(window);
-                    ctx->panel_failed=!ctx->panel.toggle(window);
-                    settings_owner=ctx->panel_failed.load()?nullptr:window;
-                    wuwa_overlay_panel::state.gdi(ctx->panel.handle());
-                    if(ctx->panel_open())ctx->release_body();
-                }
+                if(result.mode==-4)toggle_settings_panel(*ctx,window,false);
                 if(result.mode>=0&&result.mode!=3)ctx->panel.close();
 #endif
                 before.ctrl=(result.modifiers&wuwa_keys::ctrl)!=0;
@@ -587,7 +630,7 @@ inline bool install(Context& ctx,HWND window) {
     ctx.original=reinterpret_cast<WNDPROC>(prior);
     const bool installed=GetWindowLongPtrW(window,GWLP_WNDPROC)==reinterpret_cast<LONG_PTR>(&procedure);
 #ifdef WUWA_SETTINGS_PANEL
-    if(installed){wuwa_overlay_panel::state.owner(window);settings_owner=window;}
+    if(installed){wuwa_overlay_panel::state.owner(window);settings_owner=window;SetTimer(window,gamepad_timer,25,nullptr);}
 #endif
     ctx.installed.store(installed); ctx.ever_installed.store(installed); ctx.enabled.store(installed); ctx.restore_reason="INSTALLED";
     return installed;
