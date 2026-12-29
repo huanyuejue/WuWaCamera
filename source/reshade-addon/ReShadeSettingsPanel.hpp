@@ -1019,6 +1019,17 @@ class Renderer {
 
             vspace(4.0f);
             changed|=slim_slider(format(Id::hud_scale,v.hud_scale).c_str(),"##hud_scale",v.hud_scale,60,120,v.immersive_hud);
+            vspace(4.0f);
+            if(check_box("##hud_shortcuts",text(Id::hud_shortcuts),v.hud_shortcuts,v.immersive_hud)){
+                if(v.hud_shortcuts&&wuwa_settings::hud_shortcuts_conflict(v)){
+                    v.hud_shortcuts=false;recording_.invalid=true;
+                }else{changed=true;recording_.invalid=false;}
+            }
+            if(v.hud_shortcuts){
+                vspace(4.0f);
+                changed|=hud_bindings(v);
+                changed|=check_box("##hud_intercept_shortcut_input",text(Id::hud_intercept_shortcut_input),v.hud_intercept_shortcut_input,v.immersive_hud);
+            }
         }
         end_card();
 
@@ -1138,7 +1149,9 @@ class Renderer {
         const float key_w=(std::max)(110.0f,avail-label_w-def_w-gap*2.0f);
         ImGui::PushID(300+target);
         const auto name=utf8(wuwa_settings::describe_gamepad_binding(wuwa_settings::gamepad_binding_at(v,target)).c_str());
-        const int fallback=target==1?wuwa_settings::gamepad_panel_default_buttons:wuwa_settings::gamepad_cycle_default_buttons;
+        const int fallback=target==1?wuwa_settings::gamepad_panel_default_buttons:
+            target==2?wuwa_settings::hud_reveal_pad_default_buttons:
+            target==3?wuwa_settings::hud_hide_pad_default_buttons:wuwa_settings::gamepad_cycle_default_buttons;
         if(has_custom_draw()){
             const ImVec2 row=ImGui::GetCursorScreenPos();
             ImGui::SetCursorScreenPos(ImVec2(row.x,row.y+7.0f));
@@ -1207,6 +1220,48 @@ class Renderer {
             changed|=gamepad_binding_row(v,i,settings?Id::gamepad_settings_binding:Id::gamepad_cycle_binding);
         }
         note(recording_.invalid?Id::invalid_key:recording_.pad_target>=0?Id::gamepad_record_help:recording_.target>=0?Id::record_help:Id::shortcut_help,
+            recording_.invalid?Colors::status_err:Colors::text_muted);
+        return changed;
+    }
+    bool hud_bindings(Values& v){
+        bool changed{};
+        const float avail=has_custom_draw()?ImGui::GetContentRegionAvail().x:440.0f;
+        const float gap=8.0f,def_w=78.0f,label_w=148.0f,row_h=32.0f;
+        const float key_w=(std::max)(110.0f,avail-label_w-def_w-gap*2.0f);
+        for(int i=2;i<4;++i){
+            ImGui::PushID(i);
+            const bool hide=i==3;
+            const auto name=utf8(wuwa_keys::describe({static_cast<uint32_t>(hide?v.hud_hide_key:v.hud_reveal_key),
+                static_cast<uint32_t>(hide?v.hud_hide_modifiers:v.hud_reveal_modifiers)}).c_str());
+            if(has_custom_draw()){
+                const ImVec2 row=ImGui::GetCursorScreenPos();
+                ImGui::SetCursorScreenPos(ImVec2(row.x,row.y+7.0f));
+                label_text(hide?Id::hud_shortcut_hide:Id::hud_shortcut_reveal);
+                ImGui::SetCursorScreenPos(ImVec2(row.x+label_w+gap,row.y));
+                if(pill_button("##bind",recording_.target==i?text(Id::record):name.c_str(),key_w,row_h,recording_.target==i,true)){
+                    recording_={i,false};
+                }
+                ImGui::SameLine(0.0f,gap);
+                if(pill_button("##def",text(Id::default_key),def_w,row_h,false,true)){
+                    recording_.clear();
+                    const bool accepted=assign_binding_at(v,i,hide?wuwa_keys::Binding{VK_OEM_3,0}:wuwa_keys::Binding{VK_MENU,0});
+                    changed|=accepted;recording_.invalid=!accepted;
+                }
+                vspace(2.0f);
+            }else{
+                note(hide?Id::hud_shortcut_hide:Id::hud_shortcut_reveal);
+                if(ImGui::Button(recording_.target==i?text(Id::record):name.c_str()))recording_={i,false};
+                ImGui::SameLine();
+                if(ImGui::Button(text(Id::default_key))){
+                    recording_.clear();
+                    const bool accepted=assign_binding_at(v,i,hide?wuwa_keys::Binding{VK_OEM_3,0}:wuwa_keys::Binding{VK_MENU,0});
+                    changed|=accepted;recording_.invalid=!accepted;
+                }
+            }
+            ImGui::PopID();
+            changed|=gamepad_binding_row(v,i,hide?Id::gamepad_hide_binding:Id::gamepad_reveal_binding);
+        }
+        note(recording_.invalid?Id::invalid_key:recording_.pad_target>=0?Id::gamepad_record_help:recording_.target>=2?Id::record_help:Id::hud_shortcut_help,
             recording_.invalid?Colors::status_err:Colors::text_muted);
         return changed;
     }

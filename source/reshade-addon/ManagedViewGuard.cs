@@ -119,6 +119,7 @@ namespace WuWaCamera {
         private static Func<object, float, object, object> originalCommand;
         private static Func<object, string, bool, bool> originalInputAction;
         private static readonly System.Collections.Generic.List<string> panelActions = new System.Collections.Generic.List<string>();
+        private static readonly System.Collections.Generic.List<string> hudChordActions = new System.Collections.Generic.List<string>();
         private static PropertyInfo inputSettingsInstance, inputDistributeInstance;
         private static MethodInfo isInputKeyDown, isAllowZoomInput, isAllowMoveInput, inputActionKeyMap;
         private static bool quickAdjustBound, quickAdjustFailed, gamepadCycleL3WasDown;
@@ -846,30 +847,43 @@ namespace WuWaCamera {
                 // A panel click can reach the game through its action dispatcher even
                 // when the OS mouse message was consumed. Pair only presses we own.
                 if (!pressed && panelActions.Remove(action)) return true;
+                if (!pressed && hudChordActions.Remove(action)) return true;
                 if (pressed && follow != null && follow(IntPtr.Zero, IntPtr.Zero, 0, 0, 43) == 1) {
                     if (!panelActions.Contains(action)) panelActions.Add(action);
                     return true;
                 }
-                if (pressed) panelActions.Remove(action);
+                if (pressed) { panelActions.Remove(action); hudChordActions.Remove(action); }
                 if(pressed)CinemaNotice(3);
                 inputActionReentered = true;
                 try {
-                    object camera=activeCamera==null?null:activeCamera.Target;
-                    if(faulted||camera==null||follow==null||gamepadMode==null||!gamepadMode()||
-                       !GameOwnsForeground()){
-                        inputChords=null;
-                    }else{
-                        BindQuickAdjust();
-                        object pawn=character.GetValue(camera),owner=controller.GetValue(camera);
-                        if(quickAdjustFailed||pawn==null||owner==null||!AllowGamepadCameraInput())inputChords=null;
-                        else{
-                            int cycleMask=follow(IntPtr.Zero,IntPtr.Zero,0,0,44);
-                            if(inputChords!=null||IsGamepadKeyDown("Gamepad_LeftShoulder")||GamepadMaskDown(cycleMask,IsGamepadKeyDown)){
-                                if(inputChords==null)inputChords=new InputChordFilter();
-                                IntPtr pawnId=(IntPtr)pawnPointer.GetValue(pawn),ownerId=(IntPtr)controllerPointer.GetValue(owner);
-                                bool quick=follow(pawnId,ownerId,-1,.016f,39)==1,cycle=follow(pawnId,ownerId,-1,.016f,40)==1;
-                                block=inputChords.Filter(pawnId,ownerId,action,pressed,quick,cycle,cycleMask,IsGamepadKeyDown,MappedGamepadAction);
-                                if(!inputChords.HasCaptured)inputChords=null;
+                    if(pressed && follow != null && GameOwnsForeground()){
+                        uint packed=unchecked((uint)follow(IntPtr.Zero,IntPtr.Zero,0,0,45));
+                        int hide=(int)(packed&0xffffu),reveal=(int)(packed>>16);
+                        bool hideBlocked=GamepadMaskDown(hide,IsGamepadKeyDown)&&GamepadMaskMapsAction(hide,action,IsGamepadKeyDown,MappedGamepadAction);
+                        bool revealBlocked=GamepadMaskDown(reveal,IsGamepadKeyDown)&&GamepadMaskMapsAction(reveal,action,IsGamepadKeyDown,MappedGamepadAction);
+                        if(hideBlocked||revealBlocked){
+                            block=true;
+                            if(!hudChordActions.Contains(action))hudChordActions.Add(action);
+                        }
+                    }
+                    if(!block){
+                        object camera=activeCamera==null?null:activeCamera.Target;
+                        if(faulted||camera==null||follow==null||gamepadMode==null||!gamepadMode()||
+                           !GameOwnsForeground()){
+                            inputChords=null;
+                        }else{
+                            BindQuickAdjust();
+                            object pawn=character.GetValue(camera),owner=controller.GetValue(camera);
+                            if(quickAdjustFailed||pawn==null||owner==null||!AllowGamepadCameraInput())inputChords=null;
+                            else{
+                                int cycleMask=follow(IntPtr.Zero,IntPtr.Zero,0,0,44);
+                                if(inputChords!=null||IsGamepadKeyDown("Gamepad_LeftShoulder")||GamepadMaskDown(cycleMask,IsGamepadKeyDown)){
+                                    if(inputChords==null)inputChords=new InputChordFilter();
+                                    IntPtr pawnId=(IntPtr)pawnPointer.GetValue(pawn),ownerId=(IntPtr)controllerPointer.GetValue(owner);
+                                    bool quick=follow(pawnId,ownerId,-1,.016f,39)==1,cycle=follow(pawnId,ownerId,-1,.016f,40)==1;
+                                    if(inputChords.Filter(pawnId,ownerId,action,pressed,quick,cycle,cycleMask,IsGamepadKeyDown,MappedGamepadAction))block=true;
+                                    if(!inputChords.HasCaptured)inputChords=null;
+                                }
                             }
                         }
                     }

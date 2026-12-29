@@ -18,7 +18,7 @@ enum class Id {
     shoulder_idle_cinema,shoulder_idle_delay_short,fp_sensory,fp_autofocus,eye_advanced,eye_forward_cm,eye_vertical_cm,
     combat_off,combat_fp_shoulder,combat_fp_orig,combat_all_orig,
     combat_help_0,combat_help_1,combat_help_2,combat_help_3,
-    fp_headbob,fp_headbob_off,fp_autofocus_help,diag_log_hint,fp_listener,fp_distortion,fp_distortion_help,panini_paused,panini_checking,body_adaptive,body_adaptive_help,diag_mask,trial_facing,gamepad_cycle_binding,gamepad_settings_binding,gamepad_record_help,count
+    fp_headbob,fp_headbob_off,fp_autofocus_help,diag_log_hint,fp_listener,fp_distortion,fp_distortion_help,panini_paused,panini_checking,body_adaptive,body_adaptive_help,diag_mask,trial_facing,hud_shortcuts,hud_shortcut_reveal,hud_shortcut_hide,hud_shortcut_help,hud_intercept_shortcut_input,gamepad_cycle_binding,gamepad_settings_binding,gamepad_reveal_binding,gamepad_hide_binding,gamepad_record_help,count
 };
 inline constexpr std::array<std::array<const wchar_t*,3>,static_cast<size_t>(Id::count)> entries{{
     {L"相机设置 · V1.3.4",L"Camera settings · V1.3.4",L"カメラ設定・V1.3.4"},
@@ -211,8 +211,15 @@ inline constexpr std::array<std::array<const wchar_t*,3>,static_cast<size_t>(Id:
     {L"平视自由跟转；低头看身体停转（开阈值跟转可超限缓转）",L"Full follow ahead; pauses looking down (threshold optional).",L"正面は自由追従、下向き時は停止（しきい値で超過追従）"},
     {L"头部遮罩",L"Head mask",L"頭部マスク"},
     {L"实验镜头朝向",L"Camera facing (test)",L"視点追従テスト"},
+    {L"沉浸式 UI 快捷键",L"Immersive HUD shortcuts",L"没入型 HUD ショートカット"},
+    {L"按住显示隐藏 UI",L"Reveal while held",L"長押しで表示"},
+    {L"隐藏全部 UI",L"Hide all HUD (toggle)",L"すべての HUD を隠す"},
+    {L"点击按键录入；手柄可同时按两个按键，按 Start 退出",L"Click to bind; gamepad supports two-button chords, Start cancels",L"押して割当；パッドは2つ同時まで、Start で取消"},
+    {L"拦截 HUD 快捷键的游戏输入",L"Block game input for HUD shortcuts",L"HUD ショートカットのゲーム入力を遮断"},
     {L"视角切换手柄键",L"Cycle view (gamepad)",L"視点切替（パッド）"},
     {L"设置唤出手柄键",L"Open settings (gamepad)",L"設定呼出（パッド）"},
+    {L"按住显示（手柄）",L"Reveal (gamepad)",L"長押し表示（パッド）"},
+    {L"隐藏全部（手柄）",L"Hide all (gamepad)",L"全非表示（パッド）"},
     {L"请按手柄按键（可同时按两个），按 Start 退出",L"Press gamepad button(s), up to two; Start cancels",L"パッドのボタンを押して割当（2つまで同時可）、Start で取消"},
 }};
 inline const wchar_t* diagnostic_zh(std::string_view code){
@@ -440,8 +447,15 @@ inline const wchar_t* get(Id id,int language){
     case Id::hud_hidden_help: return std::array{L"숨김: 체력·공명 게이지 및 우측 하단 스킬",L"Скрыто: HP, шкала резонанса и навыки",L"隱藏：血條、共鳴條和右下技能"}[index];
     case Id::hud_kept_help: return std::array{L"유지: 미니맵·퀘스트 및 캐릭터 전환",L"Остаётся: мини-карта, задания и отряд",L"保留：小地圖、任務和角色切換"}[index];
     case Id::hud_independent: return std::array{L"마커 숨김 시 퀘스트 유지 · 모두 숨김은 즉시 적용",L"Метки не скрывают задания; «Скрыть всё» сразу",L"標記開關保留左上任務；全部隱藏立即生效"}[index];
+    case Id::hud_shortcuts: return std::array{L"몰입형 UI 단축키",L"Горячие клавиши иммерсивного HUD",L"沉浸式 UI 快捷鍵"}[index];
+    case Id::hud_shortcut_reveal: return std::array{L"누르는 동안 숨긴 UI 표시",L"Удерживать: показать скрытый HUD",L"按住顯示隱藏 UI"}[index];
+    case Id::hud_shortcut_hide: return std::array{L"모든 HUD 숨기기 (전환)",L"Скрыть весь HUD",L"隱藏全部 UI"}[index];
+    case Id::hud_shortcut_help: return std::array{L"눌러서 지정; 패드 버튼 최대 2개 동시, Start로 취소",L"Нажмите для назначения; геймпад до 2 кнопок, Start — отмена",L"按鍵錄入；手把可同時按兩個按鍵，按 Start 退出"}[index];
+    case Id::hud_intercept_shortcut_input: return std::array{L"HUD 단축키의 게임 입력 차단",L"Блокировать игровой ввод для горячих клавиш HUD",L"攔截 HUD 快捷鍵的遊戲輸入"}[index];
     case Id::gamepad_cycle_binding: return std::array{L"시점 전환 패드 키",L"Смена вида (геймпад)",L"視角切換手把鍵"}[index];
     case Id::gamepad_settings_binding: return std::array{L"설정 열기 패드 키",L"Открыть настройки (геймпад)",L"設定喚出手把鍵"}[index];
+    case Id::gamepad_reveal_binding: return std::array{L"누르는 동안 표시 (패드)",L"Показать (геймпад)",L"按住顯示（手把）"}[index];
+    case Id::gamepad_hide_binding: return std::array{L"전체 숨기기 (패드)",L"Скрыть всё (геймпад)",L"隱藏全部（手把）"}[index];
     case Id::gamepad_record_help: return std::array{L"패드 버튼 입력 (최대 2개 동시), Start로 취소",L"Нажмите кнопку геймпада (до двух), Start — отмена",L"按手把按鍵錄入（可同時按兩個），按 Start 退出"}[index];
     case Id::dynamic_fov: return std::array{L"다이내믹 FOV",L"Динамический FOV",L"動態 FOV"}[index];
     case Id::dynamic_fov_help: return std::array{L"전투 시 시야 확대 · 질주 시 속도감 강화",L"Шире обзор в бою; эффект скорости при беге",L"戰鬥時擴大視野，持續衝刺時增強速度感"}[index];

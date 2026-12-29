@@ -50,6 +50,8 @@ struct Context {
     std::atomic<bool> raw_mouse_seen{false};
     wuwa_panel_pad::Source gamepad_;
     bool gamepad_combo_{};
+    bool hud_hide_key_down_{};
+    std::array<bool,256> hud_consumed_keys_{};
     int cinema_mouse_x{},cinema_mouse_y{};
     bool cinema_mouse_known{};
     std::atomic<int> free_look_mouse_x{},free_look_mouse_y{};
@@ -297,13 +299,80 @@ inline void toggle_settings_panel(Context& ctx,HWND window,bool from_gamepad){
     wuwa_overlay_panel::state.gdi(ctx.panel.handle());
     if(ctx.panel_open())ctx.release_body();
 }
+// I read the HUD shortcut keyboard state independently from camera ownership so the
+// hotkeys also work in menus where no camera view is eligible.
+inline bool async_key_down(UINT vk){
+    switch(vk){
+    case VK_MENU:return ((GetAsyncKeyState(VK_MENU)|GetAsyncKeyState(VK_LMENU)|GetAsyncKeyState(VK_RMENU))&0x8000)!=0;
+    case VK_CONTROL:return ((GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_LCONTROL)|GetAsyncKeyState(VK_RCONTROL))&0x8000)!=0;
+    case VK_SHIFT:return ((GetAsyncKeyState(VK_SHIFT)|GetAsyncKeyState(VK_LSHIFT)|GetAsyncKeyState(VK_RSHIFT))&0x8000)!=0;
+    default:return vk<256&&(GetAsyncKeyState(static_cast<int>(vk))&0x8000)!=0;
+    }
+}
+inline uint32_t async_modifiers(){
+    return (async_key_down(VK_CONTROL)?wuwa_keys::ctrl:0)|(async_key_down(VK_SHIFT)?wuwa_keys::shift:0)|(async_key_down(VK_MENU)?wuwa_keys::alt:0);
+}
+inline bool async_hud_binding_down(const wuwa_keys::Binding& binding){
+    if(binding.key==VK_MENU)return binding.modifiers==0&&async_key_down(VK_MENU);
+    if(!async_key_down(binding.key))return false;
+    const uint32_t modifiers=async_modifiers();
+    if(modifiers==binding.modifiers)return true;
+    // I accept Shift with the default tilde key because typing that symbol needs Shift on text layouts.
+    return binding.key==VK_OEM_3&&binding.modifiers==0&&(modifiers&~uint32_t(wuwa_keys::shift))==0;
+}
+inline void clear_hud_shortcut_output(Context& ctx){
+    ctx.hud_hide_key_down_=false;
+    wuwa_settings::hud_temp_reveal_active.store(false,std::memory_order_release);
+    wuwa_settings::hud_hide_all_active.store(false,std::memory_order_release);
+}
 inline bool gamepad_binding_down(int mask,WORD buttons){
     return mask!=0&&(buttons&static_cast<WORD>(mask))==static_cast<WORD>(mask);
 }
-// I keep the hotkey on a dedicated owner-window timer so it stays alive without
-// depending on a camera module being enabled or on the game reporting a gamepad input action.
+inline void poll_hud_shortcuts(Context& ctx,WORD buttons){
+    const auto v=wuwa_settings::store.get();
+    const wuwa_keys::Binding reveal{static_cast<uint32_t>(v.hud_reveal_key),static_cast<uint32_t>(v.hud_reveal_modifiers)};
+    const wuwa_keys::Binding hide{static_cast<uint32_t>(v.hud_hide_key),static_cast<uint32_t>(v.hud_hide_modifiers)};
+    const bool hide_down=async_hud_binding_down(hide)||gamepad_binding_down(v.hud_hide_pad_buttons,buttons);
+    const bool toggled=hide_down&&!ctx.hud_hide_key_down_;
+    ctx.hud_hide_key_down_=hide_down;
+    if(!v.hud_shortcuts||!v.immersive_hud){
+        wuwa_settings::hud_temp_reveal_active.store(false,std::memory_order_release);
+        wuwa_settings::hud_hide_all_active.store(false,std::memory_order_release);
+        return;
+    }
+    const bool active=ctx.foreground()&&!ctx.panel_open();
+    if(active&&toggled){
+        wuwa_settings::hud_hide_all_active.store(!wuwa_settings::hud_hide_all_active.load(std::memory_order_relaxed),
+            std::memory_order_release);
+    }
+    const bool hold=async_hud_binding_down(reveal)||gamepad_binding_down(v.hud_reveal_pad_buttons,buttons);
+    wuwa_settings::hud_temp_reveal_active.store(active&&hold,std::memory_order_release);
+}
+inline bool consume_hud_shortcut_key(Context& ctx,UINT message,WPARAM key){
+    const UINT vk=static_cast<UINT>(key);
+    if(vk>=ctx.hud_consumed_keys_.size())return false;
+    const bool down=message==WM_KEYDOWN||message==WM_SYSKEYDOWN;
+    const bool up=message==WM_KEYUP||message==WM_SYSKEYUP;
+    if(!down&&!up)return false;
+    if(ctx.hud_consumed_keys_[vk]){
+        if(up)ctx.hud_consumed_keys_[vk]=false;
+        return true;
+    }
+    if(!down||!ctx.foreground()||ctx.panel_open())return false;
+    const auto v=wuwa_settings::store.get();
+    if(!v.hud_shortcuts||!v.immersive_hud||!v.hud_intercept_shortcut_input)return false;
+    const wuwa_keys::Binding reveal{static_cast<uint32_t>(v.hud_reveal_key),static_cast<uint32_t>(v.hud_reveal_modifiers)};
+    const wuwa_keys::Binding hide{static_cast<uint32_t>(v.hud_hide_key),static_cast<uint32_t>(v.hud_hide_modifiers)};
+    if((reveal.key==vk&&async_hud_binding_down(reveal))||(hide.key==vk&&async_hud_binding_down(hide))){
+        ctx.hud_consumed_keys_[vk]=true;
+        return true;
+    }
+    return false;
+}
+// I keep the panel hotkey and HUD shortcuts on a dedicated owner-window timer so they
+// stay alive without depending on a camera module or on the game reporting a gamepad input action.
 inline void poll_settings_gamepad(Context& ctx,HWND window){
-    if(!ctx.enabled.load()||!window||!IsWindow(window)){ctx.gamepad_combo_=false;return;}
+    if(!ctx.enabled.load()||!window||!IsWindow(window)){ctx.gamepad_combo_=false;clear_hud_shortcut_output(ctx);return;}
     const WORD buttons=ctx.gamepad_.poll();
     const auto panel_binding=static_cast<WORD>(wuwa_settings::store.get().gamepad_panel_buttons);
     const bool combo=gamepad_binding_down(static_cast<int>(panel_binding),buttons);
@@ -324,6 +393,7 @@ inline void poll_settings_gamepad(Context& ctx,HWND window){
     if(opened)ctx.panel.gamepad_adopt(buttons);
     const auto now=GetTickCount64();
     ctx.panel.gamepad_update(buttons,now);
+    poll_hud_shortcuts(ctx,buttons);
 }
 #endif
 
@@ -331,6 +401,7 @@ inline bool restore_on_owner(Context& ctx) {
     settings_owner=nullptr;
 #ifdef WUWA_SETTINGS_PANEL
     if(ctx.window.load())KillTimer(ctx.window.load(),gamepad_timer);
+    clear_hud_shortcut_output(ctx);
     wuwa_overlay_panel::state.owner(nullptr);
     ctx.panel.destroy();
     wuwa_panel_cursor::control.stop();
@@ -367,6 +438,7 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
                message==WM_LBUTTONDBLCLK||message==WM_RBUTTONDBLCLK||message==WM_MBUTTONDBLCLK||message==WM_XBUTTONDBLCLK)
                 wuwa_settings::idle_cinema_activity=wuwa_idle_showcase::clock_us();
             if(message==WM_KILLFOCUS||(message==WM_ACTIVATEAPP&&!key)||message==WM_CANCELMODE){
+                ctx->hud_consumed_keys_.fill(false);
                 ctx->cancel_cinema();
             }
 #endif
@@ -399,6 +471,7 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
                 if((message>=WM_MOUSEFIRST&&message<=WM_MOUSELAST)||message==WM_CHAR||message==WM_SYSCHAR||
                    message==WM_DEADCHAR||message==WM_SYSDEADCHAR)return 0;
             }
+            if(consume_hud_shortcut_key(*ctx,message,key))return 0;
             if(ctx->foreground()&&!ctx->panel_open()&&ctx->eligible.load()&&ctx->session&&
                (ctx->session->selected_mode()==4||ctx->session->selected_mode()==5)&&
                wuwa_settings::store.get().enable_shoulder&&wuwa_settings::store.get().shoulder_quick_adjust&&

@@ -417,6 +417,13 @@ class Bridge {
             SetLastError(error);
             return wuwa_settings::store.get().gamepad_cycle_buttons;
         }
+        if(complete==45){
+            SetLastError(error);
+            const auto v=wuwa_settings::store.get();
+            if(!v.hud_shortcuts||!v.immersive_hud||!v.hud_intercept_shortcut_input)return 0;
+            return static_cast<int>((static_cast<unsigned>(v.hud_hide_pad_buttons)&0xffffu)|
+                ((static_cast<unsigned>(v.hud_reveal_pad_buttons)&0xffffu)<<16));
+        }
         if(!instance_->view_active_.load(std::memory_order_acquire)){SetLastError(error);return 0;}
         try{
             if(complete==42){

@@ -33,11 +33,12 @@ inline std::wstring describe(Binding value) {
     if(value.modifiers&ctrl)text+=L"Ctrl+";
     if(value.modifiers&shift)text+=L"Shift+";
     if(value.modifiers&alt)text+=L"Alt+";
-    if(value.key>=0x70&&value.key<=0x87)text+=L"F"+std::to_wstring(value.key-0x70+1);
+    if(value.key==0x12)text+=L"Alt";
+    else if(value.key>=0x70&&value.key<=0x87)text+=L"F"+std::to_wstring(value.key-0x70+1);
     else if((value.key>='A'&&value.key<='Z')||(value.key>='0'&&value.key<='9'))text+=static_cast<wchar_t>(value.key);
     else if(value.key>=0x60&&value.key<=0x69)text+=L"Num "+std::to_wstring(value.key-0x60);
     else {
-        constexpr std::array<const wchar_t*,35> names{L"Backspace",L"Tab",L"Enter",L"Pause",L"CapsLock",L"Space",L"PageUp",L"PageDown",L"End",L"Home",L"Left",L"Up",L"Right",L"Down",L"PrintScreen",L"Insert",L"Delete",L"NumLock",L"ScrollLock",L";",L"=",L",",L"-",L".",L"/",L"`",L"[",L"\\",L"]",L"'",L"Num *",L"Num +",L"Num -",L"Num .",L"Num /"};
+        constexpr std::array<const wchar_t*,35> names{L"Backspace",L"Tab",L"Enter",L"Pause",L"CapsLock",L"Space",L"PageUp",L"PageDown",L"End",L"Home",L"Left",L"Up",L"Right",L"Down",L"PrintScreen",L"Insert",L"Delete",L"NumLock",L"ScrollLock",L";",L"=",L",",L"-",L".",L"/",L"~",L"[",L"\\",L"]",L"'",L"Num *",L"Num +",L"Num -",L"Num .",L"Num /"};
         constexpr std::array<uint32_t,35> keys{0x08,0x09,0x0d,0x13,0x14,0x20,0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,0x2c,0x2d,0x2e,0x90,0x91,0xba,0xbb,0xbc,0xbd,0xbe,0xbf,0xc0,0xdb,0xdc,0xdd,0xde,0x6a,0x6b,0x6d,0x6e,0x6f};
         for(size_t i=0;i<keys.size();++i)if(keys[i]==value.key)text+=names[i];
     }

@@ -57,7 +57,10 @@ namespace WuWaCamera {
         private static int customMask;
         private static int hideMode;
         private const int CinematicHide=1<<27;
+        private const int TemporaryReveal=1<<28;
+        private const int HideAllFade=1<<29;
         private static float cinemaOpacity=1;
+        private static float revealOpacity=0;
         private static double cinemaTime=-1;
         private static object cinemaNativeRoot;
         private static bool hideGuidance;
@@ -875,7 +878,7 @@ namespace WuWaCamera {
             data = view = null;
             try { RestoreStrengthLayout(); } catch { errors++; }
             RestoreStrengthAlphas();
-            staminaOpacity = 1;
+            staminaOpacity = 1; revealOpacity = 0;
             clockReady = combatHidden = false; hudOpacity = extendedOpacity = guidanceOpacity = 1; teamItems = wheelItems = 0;
             miniMapRoot=miniMapContentRoot=trackingRoot=missionRoot=null;TouchedFades.Clear();ProtectedRoots.Clear();StaleFades.Clear();
         }
@@ -1564,11 +1567,15 @@ namespace WuWaCamera {
         }
         private static void Update(int settings, double now) {
             bool cinematicHide=(settings&CinematicHide)!=0;
+            bool reveal=(settings&TemporaryReveal)!=0;
+            bool hideAllFade=(settings&HideAllFade)!=0;
             double dt=cinemaTime<0?.016:Math.Max(0,Math.Min(.05,now-cinemaTime));
             cinemaTime=now;
-            cinemaOpacity=cinematicHide?Math.Max(0,cinemaOpacity-(float)(dt/1.2)):Math.Min(1,cinemaOpacity+(float)(dt/.35));
+            cinemaOpacity=cinematicHide?Math.Max(0,cinemaOpacity-(float)(dt/(hideAllFade?.35:1.2))):Math.Min(1,cinemaOpacity+(float)(dt/.35));
+            revealOpacity=reveal?Math.Min(1,revealOpacity+(float)(dt/.35)):Math.Max(0,revealOpacity-(float)(dt/.35));
             bool enabled = (settings & 1) != 0;
             if (!enabled) {
+                revealOpacity=0;
                 if (view != null) Release();
                 else {
                     try { RestoreStrengthLayout(); } catch { }
@@ -1622,6 +1629,8 @@ namespace WuWaCamera {
             object pure = Read(model, "PureModeData");
             bool pureMode = pure != null && (bool)Read(pure, "IsOpen");
             float hiddenOpacity=autoHide?CombatOpacity(true,fighting,now-idleStart,delay):0;
+            // I lift the same opacity target the combat and cinematic fades drive, so holding reveal follows their timing instead of snapping.
+            if(revealOpacity>0)hiddenOpacity+=(1-hiddenOpacity)*revealOpacity;
             ConfigureVisibility(settings,hiddenOpacity,pureMode);float opacity=hudOpacity;
             // Shared HUD layers carry navigation and must retain their native visibility.
             ApplyNativeVisibility();
