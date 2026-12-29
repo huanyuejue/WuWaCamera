@@ -405,6 +405,7 @@ public:
             const bool following=v.hide_head||v.body_follow_camera;
             SetTextColor(dc,fp?RGB(232,239,246):RGB(117,133,150));
             label(dc,34,284+o+body_off,tr(Id::body_mode));
+            button(dc,{276,277+o+body_off,486,305+o+body_off},tr(Id::trial_facing),trial_facing.load(),fp&&following,true);
             button(dc,{34,308+o+body_off,178,344+o+body_off},tr(Id::body_off),!following,fp&&!v.hide_head,true);
             button(dc,{188,308+o+body_off,332,344+o+body_off},tr(Id::view_limits),following&&v.body_follow_mode==0,fp,true);
             button(dc,{342,308+o+body_off,486,344+o+body_off},tr(Id::body_follow),following&&v.body_follow_mode==1,fp,true);
@@ -888,7 +889,7 @@ private:
         }
         else if(contains({20,controls_footer+114,500,controls_footer+144},x,y)){
             reset_page(v,page_);
-            if(page_==Page::first_person)eye_advanced_open_=false;
+            if(page_==Page::first_person){eye_advanced_open_=false;trial_facing.store(false);}
             changed=true;
         }else if(page_==Page::first_person){
             const int o=module_offset;
@@ -919,6 +920,9 @@ private:
                 else if(v.hide_head&&contains({34,266+o,486,294+o},x,y)){eye_advanced_open_=!eye_advanced_open_;invalidate();return;}
                 else if(eye_adv>0&&contains({32,320+o,488,344+o},x,y))drag_=15;
                 else if(eye_adv>0&&contains({32,368+o,488,392+o},x,y))drag_=16;
+                else if((v.hide_head||v.body_follow_camera)&&contains({276,277+o+body_off,486,305+o+body_off},x,y)){
+                    trial_facing.store(!trial_facing.load());invalidate();return;
+                }
                 else if(!v.hide_head&&contains({34,308+o+body_off,178,344+o+body_off},x,y)){v.body_follow_camera=false;changed=true;}
                 else if(contains({188,308+o+body_off,332,344+o+body_off},x,y)||contains({342,308+o+body_off,486,344+o+body_off},x,y)){
                     v.body_follow_camera=true;v.body_follow_mode=x>=342?1:0;changed=true;
@@ -1287,6 +1291,7 @@ public:
 #endif
     std::atomic<uint64_t> layout_changes{},paint_count{};
     std::atomic<bool> save_failed{false};
+    std::atomic<const char*> last_open_failure{"NONE"};
     void clear_captured_keys(){captured_keys_.fill(false);}
     bool key_message(UINT message,uint32_t key,bool repeated,uint32_t modifiers){
         const bool down=message==WM_KEYDOWN||message==WM_SYSKEYDOWN,up=message==WM_KEYUP||message==WM_SYSKEYUP;
@@ -1340,11 +1345,15 @@ public:
         if(visible())return true;if(owner_!=owner)positioned_=false;owner_=owner;
         if(!window_){
             WNDCLASSW wc{};wc.lpfnWndProc=&procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=class_name;
-            if(!RegisterClassW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
+            if(!RegisterClassW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS){last_open_failure="PANEL_CLASS_FAILED";return false;}
             if(!CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,class_name,wuwa_settings_text::get(wuwa_settings_text::Id::title,store.get().language),WS_POPUP|WS_BORDER,
-                0,0,width,height,owner,nullptr,wc.hInstance,this))return false;
+                0,0,width,height,owner,nullptr,wc.hInstance,this)){last_open_failure="PANEL_CREATE_FAILED";return false;}
         }
-        position();if(!wuwa_panel_cursor::control.acquire(owner_,window_))return false;
+        position();
+        if(!wuwa_panel_cursor::control.acquire(owner_,window_)){
+            last_open_failure=wuwa_panel_cursor::control.acquire_error;
+            return false;
+        }
         last_visual_=fingerprint();ShowWindow(window_,SW_SHOWNOACTIVATE);InvalidateRect(window_,nullptr,FALSE);
         primary_down_=wuwa_panel_cursor::control.primary_down();
         SetTimer(window_,2,16,nullptr);

@@ -62,7 +62,8 @@ namespace WuWaCamera {
         // Keep the managed/native sample layout unchanged. Only the mech reads these high bits.
         internal const int MechWater=512, MechFocus=1024, MechPassage=2048, MechStunt=4096, MechFight=8192;
         internal static bool MechMotion(int position,int move) {
-            return position==8||move==39||move==40||move==44||move==45;
+            return position == ECharPositionState.MechAllTerrain || ECharMoveState.HoverMovement(move) ||
+                move == ECharMoveState.MechJetFlight || move == ECharMoveState.MechHoverMoveStop;
         }
         [ThreadStatic] private static Type mechMove,mechPassage,mechStunt,mechPerform;
         [ThreadStatic] private static MethodInfo mechFocus;

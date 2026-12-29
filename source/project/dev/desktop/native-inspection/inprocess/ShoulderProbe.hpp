@@ -46,6 +46,7 @@ struct Context {
 #endif
     uintptr_t base{};
     std::atomic<HWND> candidate{};
+    bool panel_input_started{};
     wuwa_side::Pipeline pipeline;
     wuwa_dispatch::Audit dispatch;
 };
@@ -225,6 +226,7 @@ inline void report(Context& ctx,const capture::fs::path& path,const char* status
         <<",\"body_move_hook_attempted\":"<<(ctx.body_move_attempted?"true":"false")<<",\"body_move_observation\":";
     ctx.body_move_observer.report(file);file<<',';
 #ifdef WUWA_BODY_UPSTREAM_FACING
+    file<<"\"body_recovered_releases\":"<<ctx.pipeline.input.body_input.recovered_releases()<<',';
     file<<"\"body_facing_bridge\":";wuwa_body_facing::bridge.report(file);file<<',';
 #ifdef WUWA_BODY_MANAGED_FACING
     file<<"\"body_managed_facing\":";wuwa_body_managed::bridge.report(file);file<<',';
@@ -243,6 +245,7 @@ inline void report(Context& ctx,const capture::fs::path& path,const char* status
          << ",\"game_window_foreground\":" << (GetForegroundWindow()==ctx.candidate?"true":"false") << ',';
     file << "\"camera_compatibility\":\"NOT_TESTED\",\"function_bytes_restored\":"
          << (restored ? "true" : "false") << ",\"window_procedure_cleanup_completed\":" << (window_restored ? "true" : "false")
+         << ",\"panel_input_started_before_scene\":" << (ctx.panel_input_started?"true":"false")
          << ",\"window_hook_was_installed\":" << (ctx.pipeline.input.ever_installed ? "true" : "false")
          << ",\"window_currently_installed\":" << (ctx.pipeline.input.installed ? "true" : "false")
          << ",\"window_restore_identity_verified\":" << (ctx.pipeline.input.restored ? "true" : "false")
@@ -251,7 +254,10 @@ inline void report(Context& ctx,const capture::fs::path& path,const char* status
 #ifdef WUWA_FIRST_PERSON_PROBE
          << ",\"first_person_enabled\":true,\"first_person_eye_anchor_verified\":false,\"first_person_candidate_experiment\":true"
 #ifdef WUWA_SETTINGS_PANEL
-         << ",\"first_person_hotkey\":\"CONFIGURED_CYCLE\",\"settings_hotkey\":\"F11\",\"settings_panel_failed\":" << (ctx.pipeline.input.panel_failed?"true":"false")
+         << ",\"first_person_hotkey\":\"CONFIGURED_CYCLE\",\"settings_hotkey_vk\":" << wuwa_settings::store.get().settings_key
+         << ",\"settings_input_ready\":" << (wuwa_window::settings_input_ready()?"true":"false")
+         << ",\"settings_panel_failed\":" << (ctx.pipeline.input.panel_failed?"true":"false")
+         << ",\"last_panel_open_failure\":" << capture::quoted(ctx.pipeline.input.panel.last_open_failure.load())
          << ",\"settings_save_failed\":" << (ctx.pipeline.input.panel.save_failed?"true":"false")
 #else
          << ",\"first_person_hotkey\":" << capture::quoted(ctx.pipeline.input.configurable_keys.config.first_name)
@@ -544,6 +550,10 @@ inline void run(const capture::fs::path& output,int64_t expiry
     ctx->pipeline.input.wait_end.store(started+180000);
     ctx->pipeline.input.hard_end.store(started+180000);
 #endif
+#ifdef WUWA_SETTINGS_PANEL
+    // The camera still needs a verified, eligible scene. Opening settings does not.
+    ctx->panel_input_started=wuwa_window::start_panel_input(ctx->pipeline.input,ctx->candidate.load());
+#endif
     ctx->pipeline.enabled.store(true);
     auto next_report=GetTickCount64()+5000;
 #ifdef WUWA_BODY_ENGINE_REQUEST
@@ -583,6 +593,7 @@ inline void run(const capture::fs::path& output,int64_t expiry
                 ctx->candidate.store(replacement);window_missing_since=0;
 #ifdef WUWA_SETTINGS_PANEL
                 wuwa_overlay_panel::state.owner(replacement);
+                wuwa_window::start_panel_input(ctx->pipeline.input,replacement);
 #endif
             }else{
                 const auto now=GetTickCount64();

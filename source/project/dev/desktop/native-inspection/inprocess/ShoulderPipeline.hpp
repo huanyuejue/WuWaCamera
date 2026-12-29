@@ -125,6 +125,16 @@ class Pipeline {
     wuwa_mecha::Director mecha_camera_;
     uint64_t mecha_first_frames_{},mecha_shoulder_frames_{},mecha_motion_frames_{};
     int mecha_seen_flags_{},mecha_last_move_{};
+    uint64_t jet_frames_{},jet_focus_frames_{},jet_guided_frames_{};
+    float jet_peak_pitch_{},jet_peak_bank_{},jet_peak_fov_{};
+    struct HoverSample {
+        uint64_t tick;
+        int position,move,direction,flags;
+        float forward,right,up_z,actor,control;
+        bool admitted;
+    };
+    std::array<HoverSample,32> hover_trace_{};
+    size_t hover_count_{};
     uint64_t mecha_stunt_frames_{},mecha_stunt_locks_{},mecha_drop_tick_{};
     const char* mecha_drop_reason_="NONE";
     uint64_t mecha_blend_frames_{},mecha_aerial_frames_{},mecha_aerial_failures_{};
@@ -967,6 +977,7 @@ public:
                         topology_asset_=asset;topology_asset_name_=name;topology_family_=0;std::string text;
                         if(wuwa_bone_names::resolve(base,name,text,source_reader_)){
                             topology_family_=wuwa_native_eye::family(text);
+                            if(!topology_family_)topology_family_=wuwa_render_witness::independent_family(text);
                         }
                     }
                     witness.asset_family=topology_family_;
@@ -1193,20 +1204,29 @@ public:
                 const auto sh=wuwa_shoulder_action::control.mecha_input(anchor.pawn,anchor.controller,now);
                 const bool first=selected.mode==3&&fp.status==1;
                 const int move=first?fp.move:sh.move;
-                const int mech_move=move?move:movement.mech_flight()?40:movement.mech_hover()?39:0;
-                const wuwa_mecha::Motion motion{mech_move,first?fp.dynamic_flags:sh.dynamic_flags,
+                const int mech_move=move?move:movement.mech_flight()?wuwa_action_state::mech_jet:
+                    movement.mech_hover()?wuwa_action_state::mech_hover:0;
+                const wuwa_mecha::Motion motion{wuwa_action_state::mech_phase(mech_move),first?fp.dynamic_flags:sh.dynamic_flags,
                     first?fp.skill!=0:(sh.flags&5)!=0,wuwa_shoulder_action::force_native_camera(sh)};
                 const auto angles=wuwa_gravity_view::local_angles(original.pose,gravity);
                 mecha_first_frames_+=selected.mode==3;
                 mecha_shoulder_frames_+=selected.mode==4||selected.mode==5;
-                mecha_motion_frames_+=motion.move!=0;
+                mecha_motion_frames_+=mech_move!=0;
                 mecha_stunt_frames_+=(motion.flags&wuwa_mecha::stunt)!=0;
                 mecha_seen_flags_|=motion.flags;
-                mecha_last_move_=motion.move;
+                mecha_last_move_=mech_move;
                 const auto view_right=wuwa_head_rotation::rotate(wuwa_head_rotation::quaternion(
                     wuwa_gravity_view::world_angles({0.f,angles[1],0.f},gravity)),{0,1,0});
                 mech_effect=mecha_camera_.update(anchor.pawn,selected.generation,now,anchor.pivot,gravity.up,view_right,
                     motion,settings.mecha_camera?settings.mecha_intensity:0);
+                if(motion.phase==wuwa_mecha::Phase::jet){
+                    ++jet_frames_;
+                    jet_focus_frames_+=(motion.flags&wuwa_mecha::focus)!=0;
+                    jet_guided_frames_+=motion.guided;
+                    jet_peak_pitch_=std::max(jet_peak_pitch_,std::abs(mech_effect.pitch));
+                    jet_peak_bank_=std::max(jet_peak_bank_,std::abs(mech_effect.roll));
+                    jet_peak_fov_=std::max(jet_peak_fov_,mech_effect.fov);
+                }
             }else mecha_camera_={};
             gravity_first_frames+=gravity.active&&selected.mode==3;gravity_shoulder_frames+=gravity.active&&(selected.mode==4||selected.mode==5);
             if(previous_gravity!=gravity.active){
@@ -1728,7 +1748,7 @@ public:
                     (dyn_signals.status==1&&(dyn_signals.position==2||dyn_signals.position==5||dyn_signals.position==7||
                         dyn_signals.vehicle_type==6||dyn_signals.move==4||dyn_signals.move==6))||
                     fp_dynamics_.speed_xy()>180.0f;
-                const auto fp_hair_pose=idle_hair_clearance_.update_pose(now,fp_adaptive_pose,fp_adaptive_pose&&!settings.hide_hair,fp_in_motion);
+                const auto fp_hair_pose=idle_hair_clearance_.update_pose(now,fp_adaptive_pose,fp_in_motion);
                 // Custom controls own the resting pose. Apply only the measured
                 // hair and arm corrections to it, without the preset +10/-5 cm.
                 if(movement.valid&&!cache.full_head_rotation&&!custom_look&&!climbing&&!climb_anchor_active&&
@@ -2169,8 +2189,9 @@ public:
                         for(size_t i=0;i<3;++i)forward[i]=std::lerp(forward[i],gravity.forward[i],body_share);
                     }
                     const float idle_margin=settings.eye_custom_offset?0.0f:idle_hair_clearance_.value();
+                    // Mask coverage cannot prove every visible strand was removed.
                     nominal.position=view_framing_.apply(nominal,visible_geometry,now,idle_margin,
-                        !settings.hide_hair,arm_framing_weight*(1.0f-look_down_weight),forward,look_down_weight);
+                        true,arm_framing_weight*(1.0f-look_down_weight),forward,look_down_weight);
                     if(fixed_weight>0&&visible_geometry.count>=2&&std::strcmp(visible_geometry.parts[1].label,"NECK_CHEST")==0){
                         const auto target=view_framing_.stabilize_action(nominal,visible_geometry,anchor.pivot,gravity.forward,
                             head_source.mesh_rotation(),{anchor.pawn,anchor.root,visible_geometry.mesh,visible_geometry.asset,selected.generation},now,traversal_height);
@@ -2716,6 +2737,35 @@ public:
 #ifdef WUWA_SETTINGS_PANEL
             // Apply the near-eye crown/ear ring clearance across Low, Middle and High eye heights.
             witness.high_eye=witness.mask_output()&&settings.hide_head;
+#if defined(WUWA_ACTION_POSE_TRACE) && defined(WUWA_BODY_MANAGED_FACING)
+            const bool trial_view=wuwa_settings::trial_facing.load()&&wuwa_client::update40()&&witness.first_person_output;
+            const bool trial_allowed=trial_view&&
+               cache.first_person_custom&&!cache.stock_fallback&&!cache.interaction_view&&!cache.gravity_rotation&&
+               !cache.free_look_active&&guard.allowed&&guard.camera_input_active&&
+               input.eligible&&input.foreground()&&!input.panel_open()&&wuwa_settings::store.body_preference().enabled;
+            if(trial_view&&form_view.mecha){
+                const auto signal=wuwa_action_signals::observer.read(anchor.pawn,anchor.controller,now);
+                if(trial_allowed){
+                    const auto blocked_motion=wuwa_mecha::focus|wuwa_mecha::passage|wuwa_mecha::stunt|wuwa_mecha::fight;
+                    const auto battle=combat_source.read(anchor,base);
+                    witness.trial_water=(signal.dynamic_flags&wuwa_mecha::water)!=0;
+                    witness.trial_hover=battle.valid&&!battle.active&&signal.status==1&&signal.position==wuwa_action_state::mech_position&&
+                        wuwa_action_state::mech_phase(signal.move)==wuwa_mecha::Phase::hover&&
+                        !signal.skill&&!signal.state_skill&&!(signal.dynamic_flags&blocked_motion);
+                }
+                if(signal.status==1){
+                    const auto& prev=hover_trace_[(hover_count_+hover_trace_.size()-1)%hover_trace_.size()];
+                    auto axis=[](float v){return (v>0.0001f)-(v< -0.0001f);};
+                    if(!hover_count_||signal.move!=prev.move||signal.position!=prev.position||signal.direction!=prev.direction||
+                       signal.dynamic_flags!=prev.flags||witness.trial_hover!=prev.admitted||
+                       axis(signal.forward)!=axis(prev.forward)||axis(signal.right)!=axis(prev.right)||
+                       std::abs(std::remainder(last_actor_yaw-prev.actor,360.f))>45.f){
+                        hover_trace_[hover_count_++%hover_trace_.size()]={now,signal.position,signal.move,signal.direction,
+                            signal.dynamic_flags,signal.forward,signal.right,gravity.up[2],last_actor_yaw,last_control_yaw,witness.trial_hover};
+                    }
+                }
+            }else if(trial_allowed)witness.trial_move=!transformed&&out_of_combat;
+#endif
 #endif
             std::copy_n(changed.pose.location,3,witness.eye.begin());std::copy_n(changed.pose.rotation,3,witness.rotation.begin());
             if(witness.mesh&&witness.mesh==head_source.mesh_identity()&&witness.asset==head_source.asset_identity()){
@@ -2806,7 +2856,7 @@ public:
            !form_view.mecha&&!cache.interaction_view&&!input.panel_open()&&body_follow_available()&&wuwa_settings::store.body_preference().enabled){
 #ifdef WUWA_BODY_MOVE_ARBITRATION
             if(wuwa_client::update40()&&input.eligible&&input.foreground()&&guard.camera_input_active&&!cache.stock_fallback)
-                input.body_input.resume_game_axes();
+                input.body_input.resume_game_axes(now,[](unsigned key){return (GetAsyncKeyState(static_cast<int>(key))&0x8000)!=0;});
 #endif
             body_follow.publish(player,anchor,base,now,selected.generation,original.pose.rotation[1],input.owner_thread.load());
             body_frame.accepted=true;
@@ -3076,11 +3126,20 @@ public:
             <<",\"automatic_swim_follow_frames\":"<<automatic_swim_follow_frames<<",\"stabilized_climb_frames\":"<<stabilized_climb_frames
             <<",\"mecha\":{\"first\":"<<mecha_first_frames_<<",\"shoulder\":"<<mecha_shoulder_frames_
             <<",\"motion\":"<<mecha_motion_frames_<<",\"last_move\":"<<mecha_last_move_<<",\"flags_seen\":"<<mecha_seen_flags_
+            <<",\"jet_frames\":"<<jet_frames_<<",\"jet_focus\":"<<jet_focus_frames_<<",\"jet_guided\":"<<jet_guided_frames_
+            <<",\"jet_peak_pitch\":"<<jet_peak_pitch_<<",\"jet_peak_bank\":"<<jet_peak_bank_<<",\"jet_peak_fov_delta\":"<<jet_peak_fov_
             <<",\"blend_frames\":"<<mecha_blend_frames_<<",\"aerial_frames\":"<<mecha_aerial_frames_
             <<",\"aerial_failures\":"<<mecha_aerial_failures_<<",\"peak_eye_cm\":"<<mecha_peak_eye_offset_
             <<",\"stunt_frames\":"<<mecha_stunt_frames_<<",\"stunt_control_locks\":"<<mecha_stunt_locks_
-            <<",\"last_drop_tick\":"<<mecha_drop_tick_<<",\"last_drop\":"<<capture::quoted(mecha_drop_reason_)<<"}"
-            <<",\"gravity_first_person_frames\":"<<gravity_first_frames<<",\"gravity_shoulder_frames\":"<<gravity_shoulder_frames
+            <<",\"last_drop_tick\":"<<mecha_drop_tick_<<",\"last_drop\":"<<capture::quoted(mecha_drop_reason_)
+            <<",\"hover_transitions\":[";
+        const auto start=hover_count_-std::min(hover_count_,hover_trace_.size());
+        for(size_t i=start;i<hover_count_;++i){
+            const auto& h=hover_trace_[i%hover_trace_.size()];
+            file<<(i==start?"":",")<<"["<<h.tick<<","<<h.position<<","<<h.move<<","<<h.direction<<","<<h.flags
+                <<","<<h.forward<<","<<h.right<<","<<h.up_z<<","<<h.actor<<","<<h.control<<","<<h.admitted<<"]";
+        }
+        file<<"]},\"gravity_first_person_frames\":"<<gravity_first_frames<<",\"gravity_shoulder_frames\":"<<gravity_shoulder_frames
             <<",\"climb_stock_fallbacks\":"<<climb_stock_fallbacks<<",\"swim_stock_fallbacks\":"<<swim_stock_fallbacks
             <<",\"swim_entries\":"<<swim_entries<<",\"swim_entry_samples\":"<<swim_entry_samples<<",\"swim_entry_fallbacks\":"<<swim_entry_fallbacks
             <<",\"action_anchor_bounded_frames\":"<<action_anchor.bounded_frames<<",\"action_anchor_calibrations\":"<<action_anchor.calibrations

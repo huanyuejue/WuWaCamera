@@ -89,6 +89,7 @@ struct Profile {
     }
 };
 class Catalog {
+    friend class Runtime;
     std::vector<Profile> profiles_;
     std::map<std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>,std::set<uint64_t>> spans_;
     static std::array<unsigned char,32> hash_bytes(const unsigned char* data,size_t size){
@@ -242,7 +243,7 @@ class Runtime {
     struct Observed{uint64_t resource{},size{},offset{};uint32_t width{},family{},first{},count{};};std::vector<Observed> observed_;
     uint64_t generation_{},session_{},shadow_bytes_{},owned_bytes_{};bool live_{},faulted_{};
     struct Coverage {wuwa_render_witness::Frame scope;uint64_t revision{},body{},hair{};uintptr_t owner{};} coverage_;
-    struct AutoOwned {uintptr_t owner{};uint64_t plan{},size{};unsigned mode{};resource buffer;Microsoft::WRL::ComPtr<ID3D12Resource> storage;std::vector<uint32_t> required;std::wstring ready_text;};
+    struct AutoOwned {std::array<unsigned char,32> digest{};bool retired{};uintptr_t owner{};uint64_t plan{},size{};unsigned mode{};resource buffer;Microsoft::WRL::ComPtr<ID3D12Resource> storage;std::vector<uint32_t> required;std::wstring ready_text;};
     std::vector<AutoOwned> auto_owned_;
     uint64_t auto_owned_bytes_{};
     uint64_t auto_revision_{},auto_replayed_{},auto_matches_{},auto_identity_rejected_{},auto_cpu_compares_{},auto_early_uploads_{};
@@ -349,38 +350,186 @@ class Runtime {
         if(!identity.topology_identity(list,binding,witness,nullptr,nullptr,exact)){
             ++auto_identity_rejected_;if(!wuwa_native_mask::state.active(hint.pawn,hint.mesh,hint.asset,GetTickCount64()))wuwa_auto_skin::publish_status(L"自动皮肤：等待角色与主视图身份确认");return false;}
         ++auto_matches_;
+        return apply_plan(snapshot,&*plan,list,binding,witness,hint,count,first,nullptr);
+    }
+    using DrawBinding=wuwa_part_marker::Marker::TopologyBinding;
+    using Frame=wuwa_render_witness::Frame;
+    wuwa_independent::Archive independent_archive_;
+    std::shared_ptr<wuwa_independent::FamilyCache> independent_cache_;
+    Frame independent_scope_{};
+    std::shared_ptr<const wuwa_shape::Forest> independent_model_;
+    wuwa_tfr::PreparationQueue independent_queue_;
+    wuwa_independent::Work independent_work_;
+    struct MeshState {
+        wuwa_independent::Binding key{};
+        std::vector<wuwa_auto_skin::Run> runs;
+        std::bitset<wuwa_independent::range_limit> seen;
+        uint64_t tick{};
+        bool pending{},stock{},complete{},overflow{};
+        uint64_t plan{};
+        AutoCoverage proof;
+    };
+    std::array<MeshState,4> independent_meshes_{};
+    uint64_t independent_jobs_{},independent_hits_{};
+    static constexpr uint64_t independent_bit=1ull<<62;
+    void retire_plan(MeshState& m){
+        independent_work_.retire(m.key);
+        // In-flight command lists may still reference immutable GPU storage.
+        for(auto& item:auto_owned_)if(m.plan&&item.plan==m.plan){
+            item.retired=true;
+            std::vector<uint32_t>().swap(item.required);
+            item.ready_text.clear();
+        }
+        m.plan=0;
+    }
+    void reset_mesh(MeshState& m){
+        if(!m.key.owner)return;
+        retire_plan(m);
+        if(!m.stock&&m.proof.plan)wuwa_native_mask::state.clear_applied();
+        m={};
+        if(std::none_of(independent_meshes_.begin(),independent_meshes_.end(),[](const MeshState& s){return s.pending;}))
+            independent_cache_.reset();
+    }
+    void retire_independent(){
+        for(auto& m:independent_meshes_)reset_mesh(m);
+        independent_work_.invalidate();
+        independent_cache_.reset();
+        independent_scope_={};
+    }
+    void independent_write(uintptr_t owner,uint64_t handle){
+        for(auto& m:independent_meshes_){
+            const auto& ids=m.key.handles;
+            if(owner==m.key.owner&&std::find(ids.begin(),ids.end(),handle)!=ids.end())reset_mesh(m);
+        }
+    }
+    std::optional<bool> independent_draw(const SliceKey& slice,const wuwa_auto_skin::Snapshot& snapshot,wuwa_part_marker::Marker& identity,
+                          command_list* list,const DrawBinding& binding,const Frame& hint,uint32_t count,uint32_t first){
+        const auto family=static_cast<uint32_t>(hint.asset_family);
+        if(!independent_model_||!independent_archive_.find(family)||
+           !hint.mask_output()||binding.width!=4||binding.offset||first%3||count%3||
+           (binding.targets!=7&&binding.targets!=0))return {};
+        const auto settings=wuwa_settings::store.get();
+        const unsigned mode=(settings.hide_head?1U:0U)|(settings.hide_hair?2U:0U);
+        if(!mode)return {};
+        wuwa_independent::Binding key{binding.owner,hint.pawn,hint.mesh,hint.asset,hint.generation,family};
+        wuwa_independent::Input in;
+        if(!identity.independent_input(list,binding,key,in)||first>in.indices->size()/4||
+           count>in.indices->size()/4-first)return {};
+        Frame witness;
+        if(!identity.topology_identity(list,binding,witness,nullptr,nullptr,true)||
+           !wuwa_render_witness::Bus::same_scope(witness,hint))return {};
+        MeshState* active=nullptr;
+        MeshState* free_slot=nullptr;
+        for(auto& m:independent_meshes_){
+            const auto& old=m.key;
+            if(old.owner&&(old.owner!=key.owner||old.pawn!=key.pawn||old.mesh!=key.mesh||
+                old.asset!=key.asset||old.family!=key.family||old.generation!=key.generation))reset_mesh(m);
+            if(old.owner&&old.handles==key.handles){
+                if(old.streams!=key.streams)reset_mesh(m);
+                else active=&m;
+            }
+            if(!m.key.owner&&!free_slot)free_slot=&m;
+        }
+        if(!active){
+            if(!binding.targets||!free_slot)return {};
+            active=free_slot;
+            active->key=key;
+            active->stock=catalog_.find_slice(slice,*in.indices)!=SIZE_MAX;
+        }
+        auto& m=*active;
+        if(m.stock)return {};
+        if(m.overflow)return false;
+        auto& runs=m.runs;
+        auto it=std::find_if(runs.begin(),runs.end(),[&](const auto& r){return r.first==first&&r.count==count;});
+        if(it==runs.end()){
+            if(!binding.targets)return false;
+            retire_plan(m);
+            m.pending=false;m.seen.reset();m.complete=false;m.proof={};
+            wuwa_native_mask::state.clear_applied();
+            if(runs.size()>=m.seen.size()){m.overflow=true;return false;}
+            runs.push_back({first,count,true});
+            ++m.key.range_revision;
+            m.tick=hint.tick;
+            return false;
+        }
+        if(!m.pending&&binding.targets&&hint.tick!=m.tick){
+            m.seen.set(size_t(it-runs.begin()));
+            if(m.seen.count()==runs.size()){
+                if(!independent_cache_){
+                    independent_cache_=std::make_shared<wuwa_independent::FamilyCache>(independent_archive_,family);
+                    independent_scope_=hint;
+                }
+                in.cache=independent_cache_;in.model=independent_model_;in.draws=runs;
+                m.plan=independent_bit|++independent_jobs_;
+                m.pending=independent_work_.schedule(independent_queue_,m.key,in,m.plan);
+            }
+        }
+        auto candidate=independent_work_.lookup(m.key,first,count,mode);
+        if(!candidate)return false;
+        if(!apply_plan(snapshot,&candidate->plan,list,binding,witness,hint,count,first,&m))return false;
+        ++independent_hits_;
+        return true;
+    }
+    bool apply_plan(const wuwa_auto_skin::Snapshot& snapshot,const wuwa_auto_skin::Plan* plan,
+                    command_list* list,const DrawBinding& binding,const Frame& witness,const Frame& hint,
+                    uint32_t count,uint32_t first,MeshState* independent){
         if(witness.asset_family!=static_cast<int>(plan->family)||!wuwa_render_witness::Bus::same_scope(witness,hint))return false;
         const auto settings=wuwa_settings::store.get();const unsigned mode=(settings.hide_head?1U:0U)|(settings.hide_hair?2U:0U);
         if(!mode)return false;
         if(mask_mode_!=mode){mask_mode_=mode;auto_coverage_={};wuwa_native_mask::state.clear_applied();}
         const auto revision=wuwa_native_mask::state.revision();
         if(!wuwa_native_mask::state.requested())return false;
-        auto owned=std::find_if(auto_owned_.begin(),auto_owned_.end(),[&](const auto& p){return p.owner==binding.owner&&p.plan==plan->id&&p.mode==mode;});
+        auto owned=std::find_if(auto_owned_.begin(),auto_owned_.end(),[&](const auto& p){return !p.retired&&p.owner==binding.owner&&p.plan==plan->id&&p.mode==mode;});
         if(owned==auto_owned_.end()){
-            if(auto_owned_.size()>=256||owned_bytes_+auto_owned_bytes_+plan->indices.size()>512*1024*1024){wuwa_auto_skin::publish_status(L"自动皮肤：裁切缓存已满，请重启游戏");return false;}
             auto masked=plan->indices;
             for(size_t t=0;t<plan->tags.size();++t)if(plan->tags[t]&mode)for(size_t v=1;v<3;++v)std::memcpy(masked.data()+t*12+v*4,masked.data()+t*12,4);
-            const auto replacement=create_(reinterpret_cast<device*>(binding.owner),masked);
-            if(!replacement.handle){wuwa_auto_skin::publish_status(L"自动皮肤：裁切资源创建失败");return false;}
-            AutoOwned value;value.owner=binding.owner;value.plan=plan->id;value.mode=mode;value.buffer=replacement;value.size=masked.size();auto_owned_bytes_+=value.size;
+            AutoOwned value;
+            if(independent){
+                value.digest=Catalog::hash_bytes(masked.data(),masked.size());
+                owned=std::find_if(auto_owned_.begin(),auto_owned_.end(),[&](const auto& item){
+                    return item.retired&&item.owner==binding.owner&&item.size==masked.size()&&item.digest==value.digest;
+                });
+            }
+            if(owned!=auto_owned_.end()){
+                value=std::move(*owned);
+                value.retired=false;
+            }else{
+                if(auto_owned_.size()>=256||owned_bytes_+auto_owned_bytes_+plan->indices.size()>512*1024*1024){wuwa_auto_skin::publish_status(L"自动皮肤：裁切缓存已满，请重启游戏");return false;}
+                value.buffer=create_(reinterpret_cast<device*>(binding.owner),masked);
+                if(!value.buffer.handle){wuwa_auto_skin::publish_status(L"自动皮肤：裁切资源创建失败");return false;}
+                value.size=masked.size();auto_owned_bytes_+=value.size;
+                if(create_==&create_buffer)value.storage.Attach(reinterpret_cast<ID3D12Resource*>(value.buffer.handle));
+            }
+            value.owner=binding.owner;value.plan=plan->id;value.mode=mode;
             value.ready_text=L"自动皮肤：已确认 · "+wuwa_auto_skin::label_for_ui(plan->label);
             const auto unsupported=std::count_if(snapshot.failures.begin(),snapshot.failures.end(),[&](const auto& f){return std::find(f.families.begin(),f.families.end(),plan->family)!=f.families.end();});
             if(unsupported)value.ready_text=L"自动皮肤：主网格已确认 · "+wuwa_auto_skin::label_for_ui(plan->label)+L"；另有 "+std::to_wstring(unsupported)+L" 项未支持，非完整适配";
-            if(create_==&create_buffer)value.storage.Attach(reinterpret_cast<ID3D12Resource*>(replacement.handle));
+            if(independent)value.ready_text=L"独立藏头：已覆盖已识别区间";
             value.required.resize(plan->tags.size()+1);
             for(const auto& run:plan->runs)if(run.selected)for(size_t t=run.first/3;t<(run.first+run.count)/3;++t)value.required[t+1]=static_cast<uint32_t>((plan->tags[t]&mode)!=0);
             for(size_t t=0;t<plan->tags.size();++t)value.required[t+1]+=value.required[t];
-            auto_owned_.push_back(std::move(value));owned=std::prev(auto_owned_.end());
+            if(owned!=auto_owned_.end())*owned=std::move(value);
+            else{auto_owned_.push_back(std::move(value));owned=std::prev(auto_owned_.end());}
         }
         const auto current=wuwa_render_witness::bus.read();
         if(!wuwa_render_witness::Bus::same_scope(current,witness)||!current.mask_output())return false;
         replay_(list,owned->buffer,{binding.index},binding.offset,0,4,count,first);++auto_replayed_;
         if(binding.targets==7){
-            auto& proof=auto_coverage_;
+            auto& proof=independent?independent->proof:auto_coverage_;
             if(proof.plan!=plan->id||proof.owner!=binding.owner||proof.revision!=revision||proof.mode!=mode||proof.scope.tick!=witness.tick||!wuwa_render_witness::Bus::same_scope(proof.scope,witness))proof={witness,plan->id,revision,mode,binding.owner,{}};
             cover_range(proof.ranges,first/3,(first+count)/3);
             uint32_t covered{};for(const auto& range:proof.ranges)covered+=owned->required[range.second]-owned->required[range.first];
-            if(owned->required.back()&&covered==owned->required.back()){
+            const bool complete=owned->required.back()&&covered==owned->required.back();
+            if(independent){
+                independent->complete=complete;
+                for(const auto& other:independent_meshes_){
+                    if(!other.key.owner||other.stock)continue;
+                    const auto& p=other.proof;
+                    if(!other.complete||p.mode!=mode||p.revision!=revision||p.scope.tick!=witness.tick||
+                        !wuwa_render_witness::Bus::same_scope(p.scope,witness))return true;
+                }
+            }
+            if(complete){
                 const unsigned parts=settings.hide_head?wuwa_native_mask::State::all:wuwa_native_mask::State::hair;
                 wuwa_native_mask::state.feedback(1);wuwa_native_mask::state.acknowledge(revision,witness.pawn,witness.mesh,witness.asset,GetTickCount64(),parts);
                 wuwa_auto_skin::publish_status(owned->ready_text);
@@ -520,6 +669,14 @@ class Runtime {
 public:
     void initialize(HMODULE module){
         std::scoped_lock lock(mutex_);
+        independent_queue_.restart();
+        if(!independent_model_){
+            independent_model_=wuwa_independent::load_forest(wuwa_independent::embedded(module,128));
+            if(!independent_archive_.open(wuwa_independent::embedded(module,129))){
+                independent_model_.reset();
+                throw std::runtime_error("Independent mask directory invalid");
+            }
+        }
         if(catalog_.profiles().empty()){
             const auto entry=FindResourceW(module,MAKEINTRESOURCEW(110),MAKEINTRESOURCEW(10));const auto loaded=entry?LoadResource(module,entry):nullptr;
             const auto* bytes=loaded?static_cast<const unsigned char*>(LockResource(loaded)):nullptr;
@@ -537,6 +694,7 @@ public:
         if(wuwa_part_marker::internal||desc.type!=resource_type::buffer||!value.handle)return;
         std::scoped_lock lock(mutex_);if(!live_||faulted_)return;
         const Key key{reinterpret_cast<uintptr_t>(owner),value.handle};
+        independent_write(key.first,key.second);
         slices_.invalidate(key.first,key.second,0,0,true);
         if(auto old=buffers_.find(key);old!=buffers_.end()){shadow_bytes_-=old->second.bytes.size()+old->second.covered.size();buffers_.erase(old);}
         if(buffers_.size()>=16384)return;
@@ -549,11 +707,13 @@ public:
     }
     void resource_destroyed(device* owner,resource value){
         if(wuwa_part_marker::internal)return;std::scoped_lock lock(mutex_);const auto found=buffers_.find({reinterpret_cast<uintptr_t>(owner),value.handle});
+        independent_write(reinterpret_cast<uintptr_t>(owner),value.handle);
         slices_.invalidate(reinterpret_cast<uintptr_t>(owner),value.handle,0,0,true);
         if(found!=buffers_.end()){shadow_bytes_-=found->second.bytes.size()+found->second.covered.size();buffers_.erase(found);}
     }
     void update(device* owner,const void* data,resource dest,uint64_t offset,uint64_t size,bool host_upload=true){
         if(wuwa_part_marker::internal)return;std::scoped_lock lock(mutex_);if(!live_||faulted_)return;
+        independent_write(reinterpret_cast<uintptr_t>(owner),dest.handle);
         slices_.invalidate(reinterpret_cast<uintptr_t>(owner),dest.handle,offset,size);
         if(size>4*1024*1024){const auto found=buffers_.find({reinterpret_cast<uintptr_t>(owner),dest.handle});if(found!=buffers_.end())invalidate(found->second,0,found->second.size);return;}
         ++updates_;feed({reinterpret_cast<uintptr_t>(owner),dest.handle},offset,data,static_cast<size_t>(size),host_upload);
@@ -567,6 +727,7 @@ public:
         uint64_t dest_gen{},dest_seq{};size_t copy_size{};bool candidate{};
         {
             std::scoped_lock lock(mutex_);if(!live_||faulted_)return;
+            independent_write(id,dest.handle);
             const auto target=buffers_.find(dest_key);
             if(target==buffers_.end())return;
             if(dest_offset>target->second.size){slices_.invalidate(id,dest.handle,0,UINT64_MAX);return;}
@@ -640,11 +801,12 @@ public:
     }
     bool draw(wuwa_part_marker::Marker& identity,command_list* list,uint32_t count,uint32_t instances,uint32_t first,int32_t vertex,uint32_t first_instance){
         if(wuwa_part_marker::internal||!list||!wuwa_native_mask::state.requested()||!count||instances!=1)return false;
-        const auto binding=identity.topology_binding(list);if(!binding.index)return false;
+        const auto binding=identity.topology_binding(list,first,count,vertex);if(!binding.index)return false;
         std::scoped_lock lock(mutex_);if(!live_||faulted_)return false;
         const auto found=buffers_.find({binding.owner,binding.index});if(found==buffers_.end())return false;auto& buffer=found->second;
         if((binding.width!=2&&binding.width!=4)||binding.offset%binding.width||binding.offset>=buffer.size)return false;
         const auto current_hint=wuwa_render_witness::bus.read();
+        if(independent_cache_&&!wuwa_render_witness::Bus::same_scope(independent_scope_,current_hint))retire_independent();
         const auto skins=wuwa_auto_skin::service.snapshot();
         if(!skins->error.empty())
             return auto_draw(*skins,identity,list,binding,buffer,count,first,vertex,first_instance);
@@ -681,6 +843,9 @@ public:
         if(vertex||first_instance){
             if(profile_index!=SIZE_MAX||span)note_draw(6,"draw_arguments_unsupported");
             return false;
+        }
+        if(profile_index==SIZE_MAX&&buffer.index){
+            if(auto handled=independent_draw(slice,*skins,identity,list,binding,current_hint,count,first))return *handled;
         }
         if(profile_index==SIZE_MAX&&!span)return false;
         ++considered_;
@@ -792,6 +957,7 @@ public:
         if(wuwa_part_marker::internal||!owner||owner->get_api()!=device_api::d3d12)return;std::scoped_lock lock(mutex_);wuwa_part_marker::Internal guard;
         for(auto it=owned_.begin();it!=owned_.end();)if(it->owner==owner){owned_bytes_-=it->size;it=owned_.erase(it);}else ++it;
         const auto id=reinterpret_cast<uintptr_t>(owner);slices_.clear_device(id);std::erase_if(buffers_,[&](const auto& item){if(item.first.first!=id)return false;shadow_bytes_-=item.second.bytes.size()+item.second.covered.size();return true;});
+        for(auto& m:independent_meshes_)if(m.key.owner==id)reset_mesh(m);
         std::erase_if(auto_owned_,[&](const auto& item){if(item.owner!=id)return false;auto_owned_bytes_-=item.size;return true;});if(auto_coverage_.owner==id)auto_coverage_={};
         if(coverage_.owner==id||buffers_.empty()){coverage_={};visible_ranges_.clear();wuwa_native_mask::state.clear_applied();}
     }
@@ -812,6 +978,8 @@ public:
     void reset_list(command_list* list){if(wuwa_part_marker::internal)return;std::scoped_lock lock(mutex_);slices_.reset(reinterpret_cast<uintptr_t>(list));}
     void present(command_queue* queue){
         std::scoped_lock lock(mutex_);if(!live_||faulted_)return;
+        if(independent_cache_&&(!wuwa_native_mask::state.requested()||
+           !wuwa_render_witness::Bus::same_scope(independent_scope_,wuwa_render_witness::bus.read())))retire_independent();
         const auto auto_state=wuwa_auto_skin::service.snapshot();
         if(auto_revision_!=auto_state->revision){auto_revision_=auto_state->revision;auto_coverage_={};wuwa_native_mask::state.clear_applied();}
         cap_emitted_.clear();
@@ -828,10 +996,10 @@ public:
         });
         if(wuwa_native_mask::state.requested())wuwa_native_mask::state.feedback(slices_.status(static_cast<uint32_t>(wuwa_render_witness::bus.read().asset_family)));
     }
-    void stop(){std::scoped_lock lock(mutex_);wuwa_part_marker::Internal guard;live_=false;owned_.clear();auto_owned_.clear();auto_coverage_={};owned_bytes_=auto_owned_bytes_=0;slices_.stop();buffers_.clear();live_originals_.clear();shadow_bytes_=0;coverage_={};visible_ranges_.clear();cap_emitted_.clear();wuwa_native_mask::state.clear_applied();}
+    void stop(){std::scoped_lock lock(mutex_);wuwa_part_marker::Internal guard;live_=false;retire_independent();independent_queue_.stop();independent_archive_={};independent_model_.reset();owned_.clear();auto_owned_.clear();auto_coverage_={};owned_bytes_=auto_owned_bytes_=0;slices_.stop();buffers_.clear();live_originals_.clear();shadow_bytes_=0;coverage_={};visible_ranges_.clear();cap_emitted_.clear();wuwa_native_mask::state.clear_applied();}
     void fault(){std::scoped_lock lock(mutex_);faulted_=true;wuwa_native_mask::state.feedback(-3);wuwa_native_mask::state.clear_applied();}
     void report(std::ostream& out){std::scoped_lock lock(mutex_);
-        out<<"{\"auto_skin_revision\":"<<auto_revision_<<",\"auto_skin_exact_matches\":"<<auto_matches_<<",\"auto_skin_replayed\":"<<auto_replayed_<<",\"auto_skin_identity_rejected\":"<<auto_identity_rejected_<<",\"auto_skin_cpu_compares\":"<<auto_cpu_compares_<<",\"auto_skin_early_uploads\":"<<auto_early_uploads_<<",\"live\":"<<(live_?"true":"false")<<",\"faulted\":"<<(faulted_?"true":"false")<<",\"profiles\":"<<catalog_.profiles().size()
+        out<<"{\"independent_jobs\":"<<independent_jobs_<<",\"independent_replays\":"<<independent_hits_<<",\"auto_skin_revision\":"<<auto_revision_<<",\"auto_skin_exact_matches\":"<<auto_matches_<<",\"auto_skin_replayed\":"<<auto_replayed_<<",\"auto_skin_identity_rejected\":"<<auto_identity_rejected_<<",\"auto_skin_cpu_compares\":"<<auto_cpu_compares_<<",\"auto_skin_early_uploads\":"<<auto_early_uploads_<<",\"live\":"<<(live_?"true":"false")<<",\"faulted\":"<<(faulted_?"true":"false")<<",\"profiles\":"<<catalog_.profiles().size()
            <<",\"candidate_resources\":"<<candidates_<<",\"exact_buffer_matches\":"<<exact_<<",\"unknown_complete_buffers\":"<<unknown_
            <<",\"upload_copy_reads\":"<<copy_reads_<<",\"copy_failures\":"<<copy_failures_<<",\"mutations\":"<<mutations_<<",\"updates\":"<<updates_
            <<",\"replacement_allocations\":"<<allocations_<<",\"allocation_failures\":"<<allocation_failures_<<",\"considered_draws\":"<<considered_

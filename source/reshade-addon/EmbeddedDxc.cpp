@@ -104,8 +104,8 @@ void prepare_managed(HMODULE self,const std::filesystem::path& addon_directory){
         publish(id,folder+L"/"+filename,digest);
         return folder;
     };
-    const auto facing=helper(120,L"managed-facing-",L"WuWaCamera.ManagedFacing.dll","cca874271aeac8c99e4779db333d661420df977c998248e74d32148a18390c12");
-    const auto view=helper(121,L"managed-view-",L"WuWaCamera.ManagedViewGuard.dll","a22243dd1ee8658667179bf6aef4713804f56dcb9e61d02b4807a2f942bbc8e7");
+    const auto facing=helper(120,L"managed-facing-",L"WuWaCamera.ManagedFacing.dll","92ccbe2e8ff049884278f68731378671a8645e979886dee3edfdde070c05c88a");
+    const auto view=helper(121,L"managed-view-",L"WuWaCamera.ManagedViewGuard.dll","658dc967913b51569b317311198ff66cad0bdb524f6c56398f42eb773ce929f5");
     const auto hud=helper(122,L"immersive-hud-",L"WuWaCamera.ImmersiveHud.dll","182b5307746a7754cbcb4f67c923b53db1c49b5ce687ce3a4502ed2954c0b816");
     publish(123,hud+L"/HudWheel.png","2da04a5427eb409e7539234f7bd13e2621778756288c073d113cedc6b982bb97");
     publish(124,hud+L"/HudDpad.png","4beceacd1d95985900b1cc6e9d397175107b6367651c9cfe3801eaa909451230");

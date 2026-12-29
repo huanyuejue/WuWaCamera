@@ -62,6 +62,8 @@ class Bridge {
     bool duplicate_assembly_{};
     bool hud_require_contract_{};
     std::atomic<bool> prepared_{},faulted_{},enabled_{};std::atomic<DWORD> facing_thread_{};
+    std::atomic<uint64_t> trial_walks_{},trial_hovers_{},trial_misses_{};
+    std::atomic<uint64_t> trial_stops_{},trial_water_writes_{};
     std::atomic<uint64_t> native_calls_{},identity_calls_{},owned_calls_{},writes_{},exceptions_{};
     std::atomic<uint64_t> query_calls_{},thread_rejected_{},missing_calls_{},gate_calls_{};
     std::atomic<int> missing_mask_{},gate_mask_{};std::atomic<DWORD> query_thread_{};
@@ -106,6 +108,20 @@ class Bridge {
         ++self->query_calls_;self->query_thread_=GetCurrentThreadId();
         if(!self->facing_active_.load(std::memory_order_acquire)){SetLastError(error);return 0;}
         try{
+            if(allowed==2||allowed==-5){
+                if(self->prepared_&&!self->faulted_&&wuwa_settings::trial_facing.load()){
+                    const auto view=wuwa_render_witness::bus.read();
+                    const auto now=GetTickCount64();
+                    if(view.trial_hover&&view.mode==3&&view.first_person_output&&view.pawn==pawn&&view.tick&&
+                       now>=view.tick&&now-view.tick<=100&&wuwa_settings::store.body_preference().enabled){
+                        if(allowed==-5){SetLastError(error);return 1;}
+                        DWORD empty{};
+                        self->facing_thread_.compare_exchange_strong(empty,GetCurrentThreadId());
+                        if(self->facing_thread_==GetCurrentThreadId())result=524288|(view.trial_water?1048576:0);
+                    }
+                }
+                SetLastError(error);return result;
+            }
             if(allowed==-3||allowed==-4){
                 if(GetCurrentThreadId()==self->facing_thread_){
                     wuwa_root_direction::control.disarm();
@@ -130,6 +146,11 @@ class Bridge {
                     else result=0;
                 }
                 if(wuwa_body_facing::bridge.managed_owner(pawn))result|=262144;
+                if((result&65536)&&allowed==1&&wuwa_settings::trial_facing.load()){
+                    const auto view=wuwa_render_witness::bus.read();
+                    const auto now=GetTickCount64();
+                    if(view.trial_move&&view.pawn==pawn&&view.tick&&now>=view.tick&&now-view.tick<=100)result|=524288;
+                }
             }
         }catch(...){self->faulted_=true;result=0;}
         SetLastError(error);return result;
@@ -138,6 +159,11 @@ class Bridge {
         auto* self=instance_;const auto saved=GetLastError();
         try{
             if(error){self->faulted_=true;++self->exceptions_;}
+            else if(result==3200)++self->trial_walks_;
+            else if(result==3201)++self->trial_hovers_;
+            else if(result==3202)++self->trial_misses_;
+            else if(result==3203)++self->trial_stops_;
+            else if(result==3204)++self->trial_water_writes_;
             else if(result>=3100&&result<=3103)++self->offset_events_[static_cast<size_t>(result-3100)];
             else if(result==1){++self->writes_;wuwa_settings::diagnostics.facing_write=GetTickCount64();}
             else if(result>=100){
@@ -709,8 +735,8 @@ class Bridge {
         else stage_="READY_DISABLED_PENDING_LIVE_ADMISSION";
     }
 public:
-    inline static constexpr const char* view_helper_sha256="a22243dd1ee8658667179bf6aef4713804f56dcb9e61d02b4807a2f942bbc8e7";
-    inline static constexpr const char* helper_sha256="cca874271aeac8c99e4779db333d661420df977c998248e74d32148a18390c12";
+    inline static constexpr const char* view_helper_sha256="658dc967913b51569b317311198ff66cad0bdb524f6c56398f42eb773ce929f5";
+    inline static constexpr const char* helper_sha256="92ccbe2e8ff049884278f68731378671a8645e979886dee3edfdde070c05c88a";
     void defer_until_live_world(bool defer){live_world_admitted_.store(!defer,std::memory_order_release);}
     void admit_live_world(){live_world_admitted_.store(true,std::memory_order_release);}
     bool live_world_admitted()const{return live_world_admitted_.load(std::memory_order_acquire);}
@@ -834,6 +860,9 @@ public:
            <<",\"passed\":"<<offset_events_[2]<<",\"errors\":"<<offset_events_[3]<<",\"root_motion_mode_written\":false},"
            <<"\"prepared\":"<<(prepared_?"true":"false")<<",\"faulted\":"<<(faulted_?"true":"false")
            <<",\"enabled\":"<<(enabled_?"true":"false")<<",\"native_calls\":"<<native_calls_
+           <<",\"trial_facing\":"<<wuwa_settings::trial_facing.load()<<",\"trial_ground\":"<<trial_walks_
+           <<",\"trial_hover\":"<<trial_hovers_<<",\"trial_unavailable\":"<<trial_misses_
+           <<",\"trial_stop\":"<<trial_stops_<<",\"trial_water_writes\":"<<trial_water_writes_
            <<",\"identity_calls\":"<<identity_calls_<<",\"owned_calls\":"<<owned_calls_<<",\"writes\":"<<writes_
            <<",\"query_calls\":"<<query_calls_<<",\"thread_rejected\":"<<thread_rejected_<<",\"query_thread\":"<<query_thread_
            <<",\"missing_calls\":"<<missing_calls_<<",\"missing_mask\":"<<missing_mask_<<",\"source_gate_calls\":"<<gate_calls_<<",\"source_gate_mask\":"<<gate_mask_

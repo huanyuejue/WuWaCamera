@@ -5,4 +5,6 @@
 122 RCDATA "ImmersiveHud.bin"
 123 RCDATA "HudWheel.png"
 124 RCDATA "HudDpad.png"
+128 RCDATA "IndependentForest.bin"
+129 RCDATA "MaskReferences.bin"
 127 RCDATA "DeveloperTopology.packed.bin"

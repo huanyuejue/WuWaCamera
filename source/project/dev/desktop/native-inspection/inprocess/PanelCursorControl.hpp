@@ -132,10 +132,11 @@ public:
     bool fixture_foreground{};
 #endif
     std::atomic<uint64_t> recenters_blocked{},clips_blocked{},captures_blocked{},hides_blocked{},sessions{},visibility_restores{},capture_restores{},clip_restores{};
+    const char* acquire_error="NONE";
     bool acquire(HWND owner,HWND panel){
-        if(!install())return false;
+        if(!install()){acquire_error="CURSOR_CONTROL_INSTALL_FAILED";return false;}
         release();owner_.store(owner);panel_.store(panel);
-        POINT location{};if(!get_position_(&location))return false;
+        POINT location{};if(!get_position_(&location)){acquire_error="CURSOR_POSITION_UNAVAILABLE";return false;}
         frozen_.store(packed(location.x,location.y));restore_position_.store(frozen_.load());
         clip_saved_=GetClipCursor(&clip_before_)!=FALSE;capture_before_=GetCapture();
         CURSORINFO info{sizeof(CURSORINFO)};cursor_before_=GetCursorInfo(&info)?info.hCursor:nullptr;

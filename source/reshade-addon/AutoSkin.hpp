@@ -28,6 +28,7 @@ struct Snapshot {uint64_t revision{};std::vector<Plan> plans;std::vector<uint32_
 std::vector<uint8_t> classify(std::span<const Point> points,std::span<const uint32_t> triangles,
     std::span<const std::array<uint8_t,16>> blend,std::span<const uint8_t> palette,const Point& neck,const Point& head);
 class Service {
+    friend struct SnapshotFixture;
     std::atomic<std::shared_ptr<const Snapshot>> snapshot_{std::make_shared<const Snapshot>()};
     std::mutex mutex_;std::condition_variable changed_;bool stopping_{};std::thread worker_;
     void run();

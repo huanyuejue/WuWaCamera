@@ -1,6 +1,10 @@
 #pragma once
-#include "BodyMoveInput.hpp"
+#include <cstdint>
 #include <cmath>
+
+namespace wuwa_body_input {
+struct Frame {uint64_t epoch{},movement_revision{},action_revision{};bool valid{},forward{},backward{},left{},right{},action{},look{};};
+}
 
 namespace wuwa_body_intent {
 struct Sample {

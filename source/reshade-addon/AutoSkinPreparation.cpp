@@ -114,15 +114,21 @@ std::filesystem::path buffer_path(const std::filesystem::path& folder,const toml
 }
 Plan prepare(const std::filesystem::path& folder,const std::string& mesh_name,const toml::table& mesh,const toml::table& desc,const toml::table& profile,const std::vector<Gate>& switches,std::vector<std::filesystem::path>& watched){
     const auto parts=components(mesh);const auto& ref=reference(parts);
-    const auto ppath=buffer_path(folder,mesh,"position","DXGI_FORMAT_R32G32B32_FLOAT",12),
-               bpath=buffer_path(folder,mesh,"blend","DXGI_FORMAT_R8_UINT",number(mesh["buffers"]["blend"]["stride"])),
+    const auto bpath=buffer_path(folder,mesh,"blend","DXGI_FORMAT_R8_UINT",number(mesh["buffers"]["blend"]["stride"])),
                ipath=buffer_path(folder,mesh,"index","DXGI_FORMAT_R32_UINT",12);
-    watched.insert(watched.end(),{ppath,bpath,ipath});const auto pbytes=bytes(ppath),bbytes=bytes(bpath);
+    watched.insert(watched.end(),{bpath,ipath});const auto bbytes=bytes(bpath);
     const auto count=number(mesh["vertices"]);
     const auto blend_stride=number(mesh["buffers"]["blend"]["stride"]);
     if(blend_stride!=8&&blend_stride!=16)throw std::runtime_error("UNSUPPORTED_BLEND_STRIDE");
-    if(pbytes.size()!=static_cast<size_t>(count)*12||bbytes.size()!=static_cast<size_t>(count)*blend_stride)throw std::runtime_error("VERTEX_SIZE_MISMATCH");
-    std::vector<Point> points(count);std::memcpy(points.data(),pbytes.data(),pbytes.size());
+    if(bbytes.size()!=static_cast<size_t>(count)*blend_stride)throw std::runtime_error("VERTEX_SIZE_MISMATCH");
+    std::vector<Point> points;
+    const auto position=mesh["buffers"]["position"];
+    if(position["format"]=="DXGI_FORMAT_R32G32B32_FLOAT"&&position["stride"]==12){
+        const auto path=buffer_path(folder,mesh,"position","DXGI_FORMAT_R32G32B32_FLOAT",12);
+        watched.push_back(path);const auto data=bytes(path);
+        if(data.size()!=static_cast<size_t>(count)*12)throw std::runtime_error("VERTEX_SIZE_MISMATCH");
+        points.resize(count);std::memcpy(points.data(),data.data(),data.size());
+    }
     std::vector<std::array<uint8_t,16>> blend(count);const auto influences=blend_stride/2;
     for(size_t i=0;i<count;++i){std::memcpy(blend[i].data(),bbytes.data()+i*blend_stride,influences);std::memcpy(blend[i].data()+8,bbytes.data()+i*blend_stride+influences,influences);}
     for(const auto& point:points)for(const auto value:point)if(!std::isfinite(value))throw std::runtime_error("NONFINITE_POSITION");
@@ -156,20 +162,36 @@ std::vector<Stamp> stamps(const std::vector<std::filesystem::path>& paths){std::
 std::wstring label_for_ui(const std::string& value){return widen(value);}
 
 std::vector<uint8_t> classify(std::span<const Point> points,std::span<const uint32_t> triangles,std::span<const std::array<uint8_t,16>> blend,std::span<const uint8_t> palette,const Point& neck,const Point& head){
-    if(points.size()!=blend.size()||triangles.size()%3)throw std::runtime_error("INVALID_CLASSIFIER_INPUT");
-    Point axis=sub(head,neck),middle{};const float length=std::sqrt(dot(axis,axis));if(!(length>0))throw std::runtime_error("INVALID_HEAD_FRAME");
-    for(size_t j=0;j<3;++j){axis[j]/=length;middle[j]=(neck[j]+head[j])*0.5f;}
-    struct Influence {float head{},hair{},neck{};};std::vector<Influence> weights(points.size());
-    for(const auto id:triangles){if(id>=points.size())throw std::runtime_error("CLASSIFIER_INDEX_OUT_OF_RANGE");auto& w=weights[id];w={};
+    if((!points.empty()&&points.size()!=blend.size())||triangles.size()%3)throw std::runtime_error("INVALID_CLASSIFIER_INPUT");
+    struct Influence {float head{},hair{},neck{};};std::vector<Influence> weights(blend.size());
+    for(const auto id:triangles){if(id>=blend.size())throw std::runtime_error("CLASSIFIER_INDEX_OUT_OF_RANGE");auto& w=weights[id];w={};
         for(size_t b=0;b<8;++b){const auto amount=blend[id][b+8];if(!amount)continue;const auto bone=blend[id][b];if(bone>=palette.size())throw std::runtime_error("BLEND_PALETTE_OUT_OF_RANGE");const auto flags=palette[bone];const float value=amount/255.0f;
             if(flags&1)w.head+=value;if(flags&2)w.hair+=value;if(flags&4)w.neck+=value;}}
-    const auto n=triangles.size()/3;std::vector<uint8_t> tags(n);std::vector<float> hair(n);std::vector<size_t> parent(n);std::map<Point,uint32_t> welded;
+    const auto n=triangles.size()/3;std::vector<uint8_t> tags(n);
+    // With no readable positions use only the component's verified skin palette.
+    // Hair belongs to the head subtree, but has a separate visibility switch.
+    if(points.empty()){
+        for(size_t t=0;t<n;++t){
+            float h{},hair_weight{};
+            for(size_t v=0;v<3;++v){
+                const auto& w=weights[triangles[t*3+v]];
+                h+=w.head;hair_weight+=w.hair;
+            }
+            if(hair_weight>=1.5f)tags[t]=2;
+            else if(h>=1.5f)tags[t]=1;
+        }
+        return tags;
+    }
+    Point axis=sub(head,neck),middle{};const float length=std::sqrt(dot(axis,axis));if(!(length>0))throw std::runtime_error("INVALID_HEAD_FRAME");
+    for(size_t j=0;j<3;++j){axis[j]/=length;middle[j]=(neck[j]+head[j])*0.5f;}
+    std::vector<float> hair(n);std::vector<size_t> parent(n);std::map<Point,uint32_t> welded;
     std::map<std::pair<uint32_t,uint32_t>,size_t> edges;
     const auto root=[&](size_t id){while(parent[id]!=id){parent[id]=parent[parent[id]];id=parent[id];}return id;};
     for(size_t t=0;t<n;++t){parent[t]=t;Point center{};float h{},neck_w{};std::array<uint32_t,3> ids{};
         for(size_t v=0;v<3;++v){const auto id=triangles[t*3+v];const auto& point=points[id];for(size_t j=0;j<3;++j)center[j]+=point[j]/3;h+=weights[id].head/3;hair[t]+=weights[id].hair/3;neck_w+=weights[id].neck/3;
             auto [it,inserted]=welded.try_emplace(point,static_cast<uint32_t>(welded.size()));(void)inserted;ids[v]=it->second;}
-        if(h>=0.5f&&dot(sub(center,middle),axis)>=0)tags[t]|=1;if(hair[t]>=0.5f)tags[t]|=2;
+        if(h>=0.5f&&dot(sub(center,middle),axis)>=0)tags[t]|=1;
+        if(hair[t]>=0.5f)tags[t]|=2;
         if((h>0&&h<0.5f)||(hair[t]>0&&hair[t]<0.5f))tags[t]|=4;
         if(h+neck_w<0.95f)continue;
         for(size_t v=0;v<3;++v){auto a=ids[v],b=ids[(v+1)%3];if(a==b)continue;if(a>b)std::swap(a,b);
@@ -177,7 +199,14 @@ std::vector<uint8_t> classify(std::span<const Point> points,std::span<const uint
     }
     struct Group {float hair{};size_t count{};bool seed{};};std::vector<Group> groups(n);
     for(size_t t=0;t<n;++t){auto& group=groups[root(t)];group.hair+=hair[t];++group.count;group.seed|=(tags[t]&2)!=0;}
-    for(size_t t=0;t<n;++t){const auto& group=groups[root(t)];if(group.seed&&group.hair/static_cast<float>(group.count)>=0.5f)tags[t]|=2;}
+    for(size_t t=0;t<n;++t){
+        const auto& group=groups[root(t)];
+        if(group.seed&&group.hair/static_cast<float>(group.count)>=0.5f)tags[t]|=2;
+        // Fully head-bound geometry can extend below the base model's neck plane.
+        // Require all three vertices, and keep connected hair on its own switch.
+        if(!(tags[t]&3)&&weights[triangles[t*3]].head>0.999f&&
+           weights[triangles[t*3+1]].head>0.999f&&weights[triangles[t*3+2]].head>0.999f)tags[t]|=1;
+    }
     return tags;
 }
 void Service::start(){std::scoped_lock lock(mutex_);if(worker_.joinable())return;stopping_=false;worker_=std::thread([this]{run();});}
@@ -227,15 +256,17 @@ void Service::run(){
                     watched.insert(watched.end(),{desc_path,export_path,state_path});const auto desc=document(desc_path),export_data=document(export_path);
                     const auto filename=mod_folder.filename().u8string();failure.label=desc["name"].value_or(std::string(reinterpret_cast<const char*>(filename.data()),filename.size()));
                     for(const auto& [name,value]:table(export_data["mesh"])){
-                        (void)name;const auto& mesh=table(value);if(!mesh.contains("buffers"))continue;
+                        (void)name;const auto& mesh=table(value);if(!mesh.contains("buffers")||mesh["vertex_groups"]==0)continue;
                         if(const auto* ref=find_reference(components(mesh)))if(std::find(failure.families.begin(),failure.families.end(),ref->family)==failure.families.end())failure.families.push_back(ref->family);
                     }
                     for(const auto family:failure.families)if(std::find(next->families.begin(),next->families.end(),family)==next->families.end())next->families.push_back(family);
-                    if(number(desc["format"])!=63||number(export_data["export"])!=26)throw std::runtime_error("MOD_FORMAT_UNSUPPORTED");
+                    const auto format=number(desc["format"]),revision_export=number(export_data["export"]);
+                    if(!((format==63&&revision_export==26)||(format==98&&revision_export==35)))
+                        throw std::runtime_error("MOD_FORMAT_UNSUPPORTED");
                     const auto state=std::filesystem::exists(state_path)?document(state_path):toml::table{};
                     const auto switches=gates(desc,export_data,state);
                     for(const auto& [name,value]:table(export_data["mesh"])){
-                        const auto& mesh=table(value);if(!mesh.contains("buffers"))continue;
+                        const auto& mesh=table(value);if(!mesh.contains("buffers")||mesh["vertex_groups"]==0)continue;
                         try{
                         auto plan=prepare(mod_folder,std::string(name.str()),mesh,desc,chosen,switches,watched);plan.id=++plan_id;
                         if(std::find(next->families.begin(),next->families.end(),plan.family)==next->families.end())next->families.push_back(plan.family);

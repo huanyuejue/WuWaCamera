@@ -4,9 +4,20 @@
 #endif
 #include "NativeAnchorReader.hpp"
 #include "ActionAnchorPolicy.hpp"
+#include "MechaCameraDirector.hpp"
 #include <ostream>
 
 namespace wuwa_action_state {
+// Managed ECharMoveState is distinct from the native mode/custom pair below.
+inline constexpr int mech_position=8,mech_hover=39,mech_jet=40,mech_moving=44,mech_stop=45;
+inline constexpr wuwa_mecha::Phase mech_phase(int move){
+    using wuwa_mecha::Phase;
+    switch(move){
+        case mech_hover:case mech_moving:case mech_stop:return Phase::hover;
+        case mech_jet:return Phase::jet;
+        default:return Phase::other;
+    }
+}
 struct State {
     uintptr_t actor{},component{},type{},updated{},getter{},predicate{};
     uint64_t tick{};

@@ -1,9 +1,10 @@
-# WuWaCamera 1.3.2 · Wuthering Waves 4.0
+# WuWaCamera 1.3.4 · Wuthering Waves 4.0
 
 [中文首页](README.md) · [English overview](README.en.md)
 
 | Distribution | Internal build | SHA-256 of WuWaCamera.addon64 |
 |---|---|---|
+| Universal 1.3.4 | `1.3.4-4.0-universal` | `f9f44abf775ea57fe864e56936bf959b2beb77602cdd4253a38a6eb9eb62000a` |
 | Universal 1.3.2 | `1.3.2-4.0-universal` | `0d2edaeba02488c67578ef1069c1507dd2bffd435e684cf7e52f4f2372ac14d4` |
 | Universal 1.3 | `1.3-4.0-universal` | `b3d457b553962253da224b3d8cf98ce601ca54ce78193f21b393a15709951a9b` |
 | Universal 1.2.1 · `v1.2.1` | `1.0.3.85-4.0-universal-r16-cachefix1` | `08dbeb44c11888ebbbabbecd379d5cd9229a0b331362df1299cccc9b4ddfaf25` |
@@ -11,7 +12,7 @@
 | GitHub 1.1 · tag `v1.1-r84` | `1.0.3.84-interaction-universal` | `e9e40b963ae2de468e3e60f3334e2173ab34fb6185e9b96c4fe894a770f9a4f4` |
 | Previous GameBanana 1.1 · historical only | `1.0.3.19-fp-sensory-v5-clean-universal` | `4d6c837b001f351f7b4e5748eb1fae02e45fc925c1c6cef4bed9b4d99cc89322` |
 
-安装包 `WuWaCamera-1.3.2-Universal.zip` 的 SHA-256 为 `4b45add63cc1ed4c22431124f19b8d89977921fe659c82500f14cd1cda65c05f`。重编会产生新的模块 ID 和文件哈希。缓存目录由组件的 SHA-256 前缀决定，加载时仍核对完整哈希。
+安装包 `WuWaCamera-1.3.4-Universal.zip` 的 SHA-256 为 `44713ce690169ffce3eeea22f9e74ecbc7ee8b4157dbf7fe740610360a674788`。重编会产生新的模块 ID 和文件哈希。缓存目录由组件的 SHA-256 前缀决定，加载时仍核对完整哈希。
 
 ## Build on Windows x64
 
@@ -34,3 +35,5 @@ Start at [AddonMain.cpp](source/reshade-addon/AddonMain.cpp), [camera pipeline](
 WuWaCamera source and integration changes are distributed under [GPL-3.0-only](LICENSE). The transparency implementation includes WuwaTFR v1.1.0 under GPL-3.0-only. See [component origins](source/THIRD-PARTY.md), [WuwaTFR notices](source/vendor/wuwatfr/NOTICE), [dependency notices](source/dependencies/notices), [Dear ImGui](source/overlay-sdk/LICENSE.txt) and the licenses in [vendor](source/vendor). UEVR is a historical research reference only. The code license does not grant rights to game content, artwork or third-party trademarks. Development and build preparation used AI assistance.
 
 This source release does not establish game 4.0 support, anti-cheat compatibility or account safety.
+
+The add-on embeds two additional generated classification inputs, IndependentForest.bin and MaskReferences.bin. The latter stores grouped matching anchors, decoded by MaskArchive.hpp. Building from the supplied tables does not require skin exports.

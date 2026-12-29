@@ -1,7 +1,7 @@
 #pragma once
 #include "BodyFacingScript.hpp"
 #include "BodyMovePolicy.hpp"
-#include "BodyMoveIntent.hpp"
+#include "BodyMoveInput.hpp"
 #include "BodyStopEvidence.hpp"
 #include "SoftBodyTurnEvidence.hpp"
 #include "RenderIdentityWitness.hpp"

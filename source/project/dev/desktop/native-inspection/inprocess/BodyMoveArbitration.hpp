@@ -1,6 +1,7 @@
 #pragma once
 #include "BodyMoveEvidence.hpp"
 #include "BodyMovePolicy.hpp"
+#include "BodyMoveInput.hpp"
 #include "NativeGameplayGuard.hpp"
 
 namespace wuwa_body_arbitration {

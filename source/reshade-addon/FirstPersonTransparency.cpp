@@ -154,7 +154,7 @@ void present(command_queue* queue,swapchain*,const rect*,const rect*,uint32_t,co
         if(!report_queue.submit([]{report(GetTickCount64());report_pending=false;}))report_pending=false;
     }
 }
-void probe_resource(device* d,const resource_desc& desc,const subresource_data* data,resource_usage,resource r){if(!d3d12(d))return;marker_guarded([&]{wuwa_part_marker::marker.resource(d,desc,r);wuwa_topology::runtime.resource_created(d,desc,data,r);});}
+void probe_resource(device* d,const resource_desc& desc,const subresource_data* data,resource_usage,resource r){if(!d3d12(d))return;marker_guarded([&]{wuwa_part_marker::marker.resource(d,desc,r,data);wuwa_topology::runtime.resource_created(d,desc,data,r);});}
 void probe_destroy_resource(device* d,resource r){if(wuwa_part_marker::internal||!d3d12(d))return;marker_guarded([&]{wuwa_part_marker::marker.destroy_resource(d,r);wuwa_topology::runtime.resource_destroyed(d,r);});}
 void probe_destroy_view(device* d,resource_view v){if(!d3d12(d))return;marker_guarded([&]{wuwa_part_marker::marker.topology_destroy_view(d,v);});}
 void probe_targets(command_list* c,uint32_t n,const resource_view* r,resource_view d){if(!head_mask_frame_active.load(std::memory_order_relaxed)||!d3d12_list(c))return;marker_guarded([&]{wuwa_part_marker::marker.targets(c,n,r,d);});}
@@ -170,12 +170,10 @@ void probe_viewport(command_list* c,uint32_t first,uint32_t count,const viewport
 void probe_bindings(command_list* c,shader_stage stages,pipeline_layout layout,uint32_t param,const descriptor_table_update& u){if(!head_mask_frame_active.load(std::memory_order_relaxed)||!d3d12_list(c))return;marker_guarded([&]{wuwa_part_marker::marker.binding(c,stages,layout,param,u);});}
 void probe_reset(command_list* c){if(!head_mask_frame_active.load(std::memory_order_relaxed)||!d3d12_list(c))return;marker_guarded([&]{wuwa_part_marker::marker.reset(c);wuwa_topology::runtime.reset_list(c);});}
 void probe_destroy_list(command_list* c){if(d3d12_list(c))marker_guarded([&]{wuwa_part_marker::marker.destroy_list(c);wuwa_topology::runtime.reset_list(c);});}
-bool marker_draw(command_list* c,bool indexed,uint32_t n,uint32_t instances,uint32_t first,int32_t offset,uint32_t instance){
-    if(wuwa_part_marker::internal||!indexed||!client_verified||!head_mask_frame_active.load(std::memory_order_relaxed))return false;
+bool probe_indexed(command_list* c,uint32_t n,uint32_t instances,uint32_t first,int32_t offset,uint32_t instance){
+    if(wuwa_part_marker::internal||!client_verified||!head_mask_frame_active.load(std::memory_order_relaxed))return false;
     bool replaced=false;marker_guarded([&]{replaced=wuwa_topology::runtime.draw(wuwa_part_marker::marker,c,n,instances,first,offset,instance);});return replaced;
 }
-bool probe_draw(command_list*,uint32_t,uint32_t,uint32_t,uint32_t){return false;}
-bool probe_indexed(command_list* c,uint32_t n,uint32_t instances,uint32_t first,int32_t offset,uint32_t instance){return marker_draw(c,true,n,instances,first,offset,instance);}
 void probe_execute(command_queue* queue,command_list* c){if(!head_mask_frame_active.load(std::memory_order_relaxed))return;marker_guarded([&]{wuwa_topology::runtime.executed(queue,c);});}
 void probe_secondary(command_list* c,command_list* secondary){if(!head_mask_frame_active.load(std::memory_order_relaxed)||!d3d12_list(c))return;marker_guarded([&]{wuwa_part_marker::marker.secondary(c);wuwa_topology::runtime.secondary(c,secondary);});}
 void marker_layout(device* d,uint32_t n,const pipeline_layout_param* p,pipeline_layout l){if(!d3d12(d))return;marker_guarded([&]{wuwa_part_marker::marker.layout(d,n,p,l);});}
@@ -193,10 +191,18 @@ bool marker_update(device* d,uint32_t n,const descriptor_table_update* u){if(d3d
 bool marker_copy(device* d,uint32_t n,const descriptor_table_copy* c){if(d3d12(d))marker_guarded([&]{wuwa_part_marker::marker.copy_tables(d,n,c);});return false;}
 void marker_constants(command_list* c,shader_stage s,pipeline_layout l,uint32_t p,uint32_t f,uint32_t n,const void* v){if(!head_mask_frame_active.load(std::memory_order_relaxed)||!d3d12_list(c))return;marker_guarded([&]{wuwa_part_marker::marker.constants(c,s,l,p,f,n,v);});}
 void marker_dynamic(command_list* c,uint32_t n,const dynamic_state* states,const uint32_t* values){if(wuwa_part_marker::internal||!head_mask_frame_active.load(std::memory_order_relaxed)||!d3d12_list(c))return;marker_guarded([&]{wuwa_part_marker::marker.dynamic(c,n,states);wuwa_part_marker::marker.topology_dynamic(c,n,states,values);});}
-bool topology_update(device* d,const void* data,resource dest,uint64_t offset,uint64_t size){if(d3d12(d))marker_guarded([&]{wuwa_topology::runtime.update(d,data,dest,offset,size);});return false;}
-bool topology_update_command(command_list* c,const void* data,resource dest,uint64_t offset,uint64_t size){if(d3d12_list(c))marker_guarded([&]{wuwa_topology::runtime.update(c->get_device(),data,dest,offset,size,false);});return false;}
-bool topology_copy(command_list* c,resource source,uint64_t source_offset,resource dest,uint64_t dest_offset,uint64_t size){if(d3d12_list(c))marker_guarded([&]{wuwa_topology::runtime.copied(c,source,source_offset,dest,dest_offset,size);});return false;}
-bool topology_copy_resource(command_list* c,resource,resource dest){if(d3d12_list(c))marker_guarded([&]{wuwa_topology::runtime.copied_resource(c,dest);});return false;}
+bool topology_update(device* d,const void* data,resource dest,uint64_t offset,uint64_t size){if(d3d12(d))marker_guarded([&]{
+    wuwa_part_marker::marker.binding_upload(d,dest,offset,size,data,0,0);
+    wuwa_topology::runtime.update(d,data,dest,offset,size);});return false;}
+bool topology_update_command(command_list* c,const void* data,resource dest,uint64_t offset,uint64_t size){if(d3d12_list(c))marker_guarded([&]{
+    wuwa_part_marker::marker.binding_upload(c->get_device(),dest,offset,size,data,0,0);
+    wuwa_topology::runtime.update(c->get_device(),data,dest,offset,size,false);});return false;}
+bool topology_copy(command_list* c,resource source,uint64_t source_offset,resource dest,uint64_t dest_offset,uint64_t size){if(d3d12_list(c))marker_guarded([&]{
+    wuwa_part_marker::marker.binding_upload(c->get_device(),dest,dest_offset,size,nullptr,source.handle,source_offset);
+    wuwa_topology::runtime.copied(c,source,source_offset,dest,dest_offset,size);});return false;}
+bool topology_copy_resource(command_list* c,resource source,resource dest){if(d3d12_list(c))marker_guarded([&]{
+    wuwa_part_marker::marker.binding_upload(c->get_device(),dest,0,UINT64_MAX,nullptr,source.handle,0);
+    wuwa_topology::runtime.copied_resource(c,dest);});return false;}
 void events(bool enable,bool overlay,bool settings_overlay){
 #define PROBE_EVENT(event,callback) if(enable)reshade::register_event<reshade::addon_event::event>(callback);else reshade::unregister_event<reshade::addon_event::event>(callback)
     if(overlay){PROBE_EVENT(reshade_overlay,switch_overlay);}
@@ -212,7 +218,7 @@ void events(bool enable,bool overlay,bool settings_overlay){
     PROBE_EVENT(bind_render_targets_and_depth_stencil,probe_targets);PROBE_EVENT(begin_render_pass,probe_begin);PROBE_EVENT(end_render_pass,probe_end);
     PROBE_EVENT(bind_vertex_buffers,probe_vertices);PROBE_EVENT(bind_index_buffer,probe_index);PROBE_EVENT(bind_viewports,probe_viewport);
     PROBE_EVENT(push_descriptors,probe_bindings);PROBE_EVENT(reset_command_list,probe_reset);PROBE_EVENT(destroy_command_list,probe_destroy_list);
-    PROBE_EVENT(draw,probe_draw);PROBE_EVENT(draw_indexed,probe_indexed);
+    PROBE_EVENT(draw_indexed,probe_indexed);
     PROBE_EVENT(execute_command_list,probe_execute);PROBE_EVENT(execute_secondary_command_list,probe_secondary);
     PROBE_EVENT(init_pipeline_layout,marker_layout);PROBE_EVENT(destroy_pipeline_layout,marker_destroy_layout);
     PROBE_EVENT(map_buffer_region,marker_map);PROBE_EVENT(unmap_buffer_region,marker_unmap);PROBE_EVENT(bind_descriptor_tables,marker_tables);
@@ -231,7 +237,8 @@ bool initialize(HMODULE self,const std::filesystem::path& directory) noexcept {
             runtime_prepared=true;
         }
         runtime.set_enabled(true);
-        wuwa_auto_skin::service.start();
+        // Independent masks: leave the AutoSkin snapshot empty and do not scan Overtone.
+        wuwa_auto_skin::publish_status(L"独立藏头 · AutoSkin 已关闭");
         wuwa_topology::runtime.initialize(self);
         marker_guarded([&]{wuwa_part_marker::marker.initialize_identity_only(dxc_path,directory);});marker_guarded([&]{wuwa_part_marker::marker.verified(client_verified);});
         imgui_function_table_instance()=nullptr;

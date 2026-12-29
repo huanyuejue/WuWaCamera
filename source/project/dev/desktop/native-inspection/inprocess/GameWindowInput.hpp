@@ -273,9 +273,16 @@ struct Context {
     }
 };
 inline std::atomic<Context*> context{};
+// Querying peers must never retain a probe context.
+inline std::atomic<HWND> settings_owner{};
+inline bool settings_input_ready(){
+    const HWND owner=settings_owner.load();
+    return owner&&IsWindow(owner);
+}
 inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM data);
 
 inline bool restore_on_owner(Context& ctx) {
+    settings_owner=nullptr;
 #ifdef WUWA_SETTINGS_PANEL
     wuwa_overlay_panel::state.owner(nullptr);
     ctx.panel.destroy();
@@ -319,6 +326,7 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
                     ctx->cancel_cinema();
                     ctx->clear_panel_input();
                     ctx->panel_failed=!ctx->panel.open(window);
+                    settings_owner=ctx->panel_failed.load()?nullptr:window;
                     wuwa_overlay_panel::state.gdi(ctx->panel.handle());
                     if(ctx->panel.visible())ctx->release_body();
                 }
@@ -368,7 +376,7 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
                     if(ctx->foreground())ctx->panel.poll_pointer();
                     return DefWindowProcW(window,message,key,data);
                 }
-                if(message>=WM_MOUSEFIRST && message<=WM_MOUSELAST)return 0;
+                if((message>=WM_MOUSEFIRST && message<=WM_MOUSELAST)||message==WM_CHAR||message==WM_DEADCHAR)return 0;
             }
             ctx->observe_look(message,data);
 #endif
@@ -383,6 +391,16 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
                 return 0;
             if(ctx->panel.key_message(message,static_cast<uint32_t>(key),key_repeated,ctx->configurable_keys.modifiers())){
                 (void)ctx->configurable_keys.message(message,static_cast<uint32_t>(key),key_repeated,ctx->foreground(),false,true);
+                return 0;
+            }
+            // The native settings window does not take focus. Keep gameplay keys
+            // out of the owner, but pass releases for keys held before opening.
+            if(ctx->panel.visible()&&key_down&&
+               !(message==WM_SYSKEYDOWN&&key==VK_F4)&&
+               !(key==ctx->configurable_keys.settings_binding.key&&
+                 ctx->configurable_keys.modifiers()==ctx->configurable_keys.settings_binding.modifiers)){
+                (void)ctx->configurable_keys.message(message,static_cast<uint32_t>(key),key_repeated,ctx->foreground(),false,true);
+                if(key==VK_ESCAPE&&!key_repeated)ctx->panel.close();
                 return 0;
             }
 #endif
@@ -484,6 +502,7 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
                     ctx->clear_panel_input();
                     wuwa_overlay_panel::state.close(window);
                     ctx->panel_failed=!ctx->panel.toggle(window);
+                    settings_owner=ctx->panel_failed.load()?nullptr:window;
                     wuwa_overlay_panel::state.gdi(ctx->panel.handle());
                     if(ctx->panel_open())ctx->release_body();
                 }
@@ -550,13 +569,14 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
 #endif
             }
         }
-    } catch (...) { ctx->enabled.store(false); ctx->eligible.store(false); }
+    } catch (...) { settings_owner=nullptr;ctx->restore_reason="WINDOW_INPUT_EXCEPTION";ctx->enabled.store(false); ctx->eligible.store(false); }
     return CallWindowProcW(ctx->original,window,message,key,data);
 }
 inline bool install(Context& ctx,HWND window) {
     DWORD pid{};
     const auto owner=GetWindowThreadProcessId(window,&pid);
     if (!window || !IsWindow(window) || pid!=GetCurrentProcessId() || owner!=GetCurrentThreadId()) return false;
+    if(ctx.installed.load())return ctx.window.load()==window;
     ctx.window=window; ctx.owner_thread=owner;
     ctx.original=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(window,GWLP_WNDPROC));
     if (!ctx.original || ctx.original==&procedure) return false;
@@ -567,12 +587,60 @@ inline bool install(Context& ctx,HWND window) {
     ctx.original=reinterpret_cast<WNDPROC>(prior);
     const bool installed=GetWindowLongPtrW(window,GWLP_WNDPROC)==reinterpret_cast<LONG_PTR>(&procedure);
 #ifdef WUWA_SETTINGS_PANEL
-    if(installed)wuwa_overlay_panel::state.owner(window);
+    if(installed){wuwa_overlay_panel::state.owner(window);settings_owner=window;}
 #endif
     ctx.installed.store(installed); ctx.ever_installed.store(installed); ctx.enabled.store(installed); ctx.restore_reason="INSTALLED";
     return installed;
 }
+#ifdef WUWA_SETTINGS_PANEL
+// Run the existing window setup on its owner thread even when no scene arrives.
+// Only one worker owns the input context. No callback retains it after the rendezvous.
+namespace panel_start {
+inline std::mutex pending_mutex;
+inline Context* pending{};
+inline HWND target{};
+inline constexpr WPARAM marker=0x57434631;
+inline LRESULT CALLBACK dispatch(int code,WPARAM wp,LPARAM lp){
+    if(code==HC_ACTION){
+        const auto& msg=*reinterpret_cast<const CWPSTRUCT*>(lp);
+        if(msg.message==WM_NULL&&msg.wParam==marker){
+            std::scoped_lock lock(pending_mutex);
+            if(pending&&msg.hwnd==target){
+                auto* ctx=pending;pending=nullptr;
+                install(*ctx,msg.hwnd);
+            }
+        }
+    }
+    return CallNextHookEx(nullptr,code,wp,lp);
+}
+}
+inline bool start_panel_input(Context& ctx,HWND window){
+    DWORD pid{};
+    const DWORD thread=GetWindowThreadProcessId(window,&pid);
+    if(!thread||pid!=GetCurrentProcessId()){ctx.restore_reason="INVALID_WINDOW_OWNER";return false;}
+    if(ctx.installed.load())return ctx.window.load()==window;
+    if(thread==GetCurrentThreadId())return install(ctx,window);
+    const auto hook=SetWindowsHookExW(WH_CALLWNDPROC,panel_start::dispatch,nullptr,thread);
+    if(!hook){ctx.restore_reason="PANEL_THREAD_HOOK_FAILED";return false;}
+    {
+        std::scoped_lock lock(panel_start::pending_mutex);
+        panel_start::target=window;
+        panel_start::pending=&ctx;
+    }
+    DWORD_PTR ignored{};
+    const auto delivered=SendMessageTimeoutW(window,WM_NULL,panel_start::marker,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,1500,&ignored);
+    {
+        std::scoped_lock lock(panel_start::pending_mutex);
+        panel_start::pending=nullptr;
+        panel_start::target=nullptr;
+    }
+    UnhookWindowsHookEx(hook);
+    if(!ctx.installed.load())ctx.restore_reason=delivered?"PANEL_INSTALL_FAILED":"PANEL_DISPATCH_FAILED";
+    return ctx.installed.load()&&ctx.window.load()==window;
+}
+#endif
 inline bool restore(Context& ctx) {
+    settings_owner=nullptr;
     ctx.enabled.store(false); ctx.eligible.store(false); ctx.reset();
 #ifdef WUWA_SETTINGS_PANEL
     wuwa_overlay_panel::state.close(ctx.window.load());

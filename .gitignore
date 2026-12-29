@@ -19,3 +19,6 @@ build*/
 evidence/
 Thumbs.db
 .DS_Store
+
+!/source/reshade-addon/IndependentForest.bin
+!/source/reshade-addon/MaskReferences.bin

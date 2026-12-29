@@ -59,7 +59,7 @@ constexpr wchar_t legacy_arm_name[] = L"WuWaCamera.ini";
 #ifdef WUWA_DEVELOPER
 constexpr char version_text[] = "1.0.3.10-modular-hotplug-fix-developer";
 #else
-constexpr char version_text[] = "1.3.2-4.0-universal";
+constexpr char version_text[] = "1.3.4-4.0-universal";
 #endif
 #elif defined(WUWA_ACTION_POSE_TRACE)
 constexpr char version_text[] = "0.8.0-action-signals.2";
@@ -277,12 +277,17 @@ DWORD WINAPI worker([[maybe_unused]] void* host) {
         const auto retained=wuwa_log::cleanup(module_path(self_module).parent_path(),wuwa_log::sink.detailed());
         const auto directory=module_path(self_module).parent_path();
         const auto disk_hash=capture::hash_file(capture::target_file());
+        const auto addon_hash=capture::hash_file(module_path(self_module));
+        const auto expected=setting(directory/arm_name,L"DllSHA256");
+        const auto pair_status=expected.empty()?"MANIFEST_HASH_MISSING":
+            (_stricmp(capture::utf8(expected).c_str(),addon_hash.c_str())?"MANIFEST_ADDON_MISMATCH":"MATCH");
         std::ostringstream storage;storage<<'{';wuwa_diagnostic_identity::write(storage);
         storage<<",\"version\":\""<<version_text<<"\",\"detailed_exports\":"<<(wuwa_log::sink.detailed()?"true":"false")
             <<",\"log_limit_bytes\":"<<wuwa_log::log_limit<<",\"retained_logs\":2,\"removed_exports\":"<<retained.removed
             <<",\"cleanup_errors\":"<<retained.errors<<",\"protected_exports\":"<<retained.protected_entries
             <<",\"disk_exe_sha256\":"<<capture::quoted(disk_hash)
-            <<",\"disk_addon_sha256\":"<<capture::quoted(capture::hash_file(module_path(self_module)))
+            <<",\"disk_addon_sha256\":"<<capture::quoted(addon_hash)
+            <<",\"package_pair\":"<<capture::quoted(pair_status)
             <<",\"disk_manifest_sha256\":"<<capture::quoted(capture::hash_file(directory/arm_name))<<'}';
         wuwa_log::sink.write(wuwa_log::Topic::session,storage.str());
         arm = reviewed_arm();
@@ -413,6 +418,9 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module) {
     return true;
 }
 
+extern "C" __declspec(dllexport) int __cdecl WuWaCamera_SettingsInputReadyV1() {
+    return wuwa_window::settings_input_ready()?1:0;
+}
 extern "C" __declspec(dllexport) int WuWaCamera_InteractionViewV3(uint64_t session,uint64_t pawn,int side,int options,const float* pose) {
     const auto now=GetTickCount64();
     auto& view=wuwa_interaction_view::director;

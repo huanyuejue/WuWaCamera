@@ -704,6 +704,8 @@ class Renderer {
 
             vspace(4.0f);
             label_text(Id::body_mode,fp);
+            if(pill_button("##trial_facing",text(Id::trial_facing),w3*1.5f,32.0f,wuwa_settings::trial_facing.load(),fp&&(v.hide_head||v.body_follow_camera),true))
+                wuwa_settings::trial_facing.store(!wuwa_settings::trial_facing.load());
             const bool following=v.hide_head||v.body_follow_camera;
             if(pill_button("##body_off",text(Id::body_off),w3,34.0f,!following,fp&&!v.hide_head,true)){v.body_follow_camera=false;changed=true;}
             ImGui::SameLine(0.0f,gap);

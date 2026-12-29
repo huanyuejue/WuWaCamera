@@ -36,7 +36,7 @@ public:
     void reset() noexcept { ready_=false;tick_=0;last_motion_tick_=0;motion_weight_=0.0f;forward_cm_=0.0f; }
     float value() const noexcept { return forward_cm_; }
     float motion_weight() const noexcept { return motion_weight_; }
-    State update_pose(uint64_t now,bool pose_enabled,bool hair_forward_enabled,bool in_motion) noexcept {
+    State update_pose(uint64_t now,bool pose_enabled,bool in_motion) noexcept {
         if(!pose_enabled){
             if(!ready_||now<tick_||now-tick_>250){reset();return {};}
             const float dt=std::clamp(static_cast<float>(now-tick_)*0.001f,0.0f,0.05f);
@@ -51,7 +51,7 @@ public:
         if(in_motion)last_motion_tick_=now;
         const bool hold_motion=in_motion||(last_motion_tick_!=0&&now>=last_motion_tick_&&now-last_motion_tick_<200);
         const float target_motion=hold_motion?1.0f:0.0f;
-        const float target_fwd=hair_forward_enabled?(idle_hair_clear_forward_cm*(1.0f-target_motion)):0.0f;
+        const float target_fwd=idle_hair_clear_forward_cm*(1.0f-target_motion);
         if(!ready_||now<tick_||now-tick_>250){
             motion_weight_=target_motion;forward_cm_=target_fwd;ready_=true;tick_=now;
             return {forward_cm_,-motion_eye_drop_cm*motion_weight_,motion_weight_};
@@ -60,17 +60,12 @@ public:
         const float m_tau=target_motion>motion_weight_?0.26f:0.42f;
         motion_weight_+=(target_motion-motion_weight_)*(-std::expm1(-dt/m_tau));
         if(std::abs(target_motion-motion_weight_)<0.002f)motion_weight_=target_motion;
-        if(hair_forward_enabled){
-            forward_cm_=idle_hair_clear_forward_cm*(1.0f-motion_weight_);
-        }else{
-            forward_cm_+=(0.0f-forward_cm_)*(-std::expm1(-dt/0.22f));
-            if(forward_cm_<0.01f)forward_cm_=0.0f;
-        }
+        forward_cm_=idle_hair_clear_forward_cm*(1.0f-motion_weight_);
         tick_=now;
         return {forward_cm_,-motion_eye_drop_cm*motion_weight_,motion_weight_};
     }
     float update(uint64_t now,bool enabled,bool in_motion) noexcept {
-        return update_pose(now,enabled,enabled,in_motion).idle_forward_cm;
+        return update_pose(now,enabled,in_motion).idle_forward_cm;
     }
 };
 

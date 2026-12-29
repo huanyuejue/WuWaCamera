@@ -99,6 +99,7 @@ inline int hud_flags(const Values& v){
         (v.hud_hide_mode<<16)|(v.hud_hide_guidance?1<<18:0)|(v.hud_custom_mask<<19);
 }
 inline constexpr int hud_flag_idle_cinema_hide = 1 << 27;
+inline std::atomic<bool> trial_facing{false};
 inline std::atomic<bool> idle_cinema_hide_hud{false};
 inline std::atomic<bool> external_cinema_hide_hud{false};
 inline std::atomic<float> idle_cinema_letterbox{0.0f};

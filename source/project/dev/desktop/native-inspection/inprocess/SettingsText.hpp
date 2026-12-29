@@ -18,10 +18,10 @@ enum class Id {
     shoulder_idle_cinema,shoulder_idle_delay_short,fp_sensory,fp_autofocus,eye_advanced,eye_forward_cm,eye_vertical_cm,
     combat_off,combat_fp_shoulder,combat_fp_orig,combat_all_orig,
     combat_help_0,combat_help_1,combat_help_2,combat_help_3,
-    fp_headbob,fp_headbob_off,fp_autofocus_help,diag_log_hint,fp_listener,fp_distortion,fp_distortion_help,panini_paused,panini_checking,body_adaptive,body_adaptive_help,diag_mask,count
+    fp_headbob,fp_headbob_off,fp_autofocus_help,diag_log_hint,fp_listener,fp_distortion,fp_distortion_help,panini_paused,panini_checking,body_adaptive,body_adaptive_help,diag_mask,trial_facing,count
 };
 inline constexpr std::array<std::array<const wchar_t*,3>,static_cast<size_t>(Id::count)> entries{{
-    {L"相机设置 · V1.3.2",L"Camera settings · V1.3.2",L"カメラ設定・V1.3.2"},
+    {L"相机设置 · V1.3.4",L"Camera settings · V1.3.4",L"カメラ設定・V1.3.4"},
     {L"关闭 ×",L"Close ×",L"閉じる ×"},
     {L"通用",L"General",L"一般"},
     {L"第一人称",L"First person",L"一人称"},
@@ -210,6 +210,7 @@ inline constexpr std::array<std::array<const wchar_t*,3>,static_cast<size_t>(Id:
     {L"自适应",L"Adaptive",L"自動追従"},
     {L"平视自由跟转；低头看身体停转（开阈值跟转可超限缓转）",L"Full follow ahead; pauses looking down (threshold optional).",L"正面は自由追従、下向き時は停止（しきい値で超過追従）"},
     {L"头部遮罩",L"Head mask",L"頭部マスク"},
+    {L"实验镜头朝向",L"Camera facing (test)",L"視点追従テスト"},
 }};
 inline const wchar_t* diagnostic_zh(std::string_view code){
     if(code=="RUNTIME_IDENTITY_MISMATCH")return L"运行库版本未通过校验";
@@ -260,6 +261,7 @@ inline const wchar_t* get(Id id,int language){
     case Id::fp_dynamics_help:return std::array{L"활강/탈것 기울기, 질주 FOV, 착지 반동 및 아래 시선 보정",L"Наклон в полёте/транспорте, FOV бега, посадка и взгляд вниз",L"滑翔/載具壓彎微傾、衝刺動態 FOV、落地微沉與低頭避領口"}[index];
     case Id::idle_compensation:return std::array{L"대기 동작 보정",L"Комп. ожидания",L"待機動作補償"}[index];
     case Id::attack_compensation:return std::array{L"공격 동작 보정",L"Комп. атаки",L"攻擊動作補償"}[index];
+    case Id::trial_facing:return std::array{L"시점 추적 테스트",L"Тест поворота",L"實驗鏡頭朝向"}[index];
     case Id::diag_mask:return std::array{L"머리 마스크",L"Маска головы",L"頭部遮罩"}[index];
     case Id::diag_title:return std::array{L"기능 동작 진단",L"Диагностика функций",L"功能運行診斷"}[index];
     case Id::diag_open:return std::array{L"상세 보기",L"Подробнее",L"查看詳情"}[index];
@@ -337,7 +339,7 @@ inline const wchar_t* get(Id id,int language){
     case Id::hud_open_map:return std::array{L"HUD 배치도 열기 (%d/9 숨김)",L"Открыть схему HUD (%d/9)",L"開啟介面隱藏示意圖（已選 %d/9）"}[index];
     case Id::hud_map_title:return std::array{L"사용자 지정 HUD 배치도 (클릭하여 전환)",L"Схема скрытия HUD (клик — переключить)",L"自訂介面隱藏示意圖（點擊模組切換）"}[index];
     case Id::hud_map_legend:return std::array{L"강조 = 숨김   점선 = 표시",L"Голубой = скрыть   Пунктир = показать",L"亮青 = 隱藏   虛線 = 顯示"}[index];
-    case Id::title: return std::array{L"카메라 설정 · V1.3.2",L"Камера · V1.3.2",L"相機設定 · V1.3.2"}[index];
+    case Id::title: return std::array{L"카메라 설정 · V1.3.4",L"Камера · V1.3.4",L"相機設定 · V1.3.4"}[index];
     case Id::game_default: return std::array{L"게임 기본값",L"Как в игре",L"跟隨遊戲"}[index];
     case Id::action_compensation: return std::array{L"동작 보정 (동작에 맞춰 시점 회전)",L"Компенсация (камера следует поворотам)",L"動作補償（隨動作輕微轉動鏡頭）"}[index];
     case Id::shake_overridden: return std::array{L"머리 흔들림: 눈 위치 안정화 중 (저장 %d%%)",L"Качание: %d%% (стабилизация глаз)",L"頭部晃動：眼位穩定接管（已儲存 %d%%）"}[index];

@@ -1,4 +1,5 @@
 #pragma once
+#include "BodyMoveIntent.hpp"
 #include <Windows.h>
 #include <array>
 #include <bitset>
@@ -55,10 +56,9 @@ inline Bindings load(const std::filesystem::path& path){
     std::string text(static_cast<size_t>(size),'\0');file.seekg(0);file.read(text.data(),size);
     return file?parse(text):Bindings{};
 }
-struct Frame {uint64_t epoch{},movement_revision{},action_revision{};bool valid{},forward{},backward{},left{},right{},action{},look{};};
 class Input {
     mutable std::mutex mutex_;Bindings bindings_;std::bitset<256> down_;
-    uint64_t epoch_{},movement_{},action_{},action_tick_{},sprint_tick_{};bool permitted_{},sprint_consumed_{};
+    uint64_t recovered_releases_{},epoch_{},movement_{},action_{},action_tick_{},sprint_tick_{};bool permitted_{},sprint_consumed_{};
     void button(unsigned key,bool down,uint64_t now){
         if(key>=256)return;
         const bool changed=down_[key]!=down;down_[key]=down;
@@ -72,7 +72,22 @@ class Input {
 public:
     bool configured()const{std::scoped_lock lock(mutex_);return bindings_.valid;}
     // Controller axes can resume without a single Win32 keyboard or mouse event.
-    void resume_game_axes(){std::scoped_lock lock(mutex_);permitted_=true;}
+    template<class IsDown>
+    void resume_game_axes(uint64_t now,IsDown is_down){
+        std::scoped_lock lock(mutex_);
+        permitted_=true;
+        // A panel or focus change can consume the release after a game press.
+        const auto held=down_&bindings_.actions;
+        if(held.none())return;
+        for(unsigned key=0;key<held.size();++key){
+            if(!held[key])continue;
+            const auto tick=bindings_.sprint[key]?sprint_tick_:action_tick_;
+            if(now<=tick||now-tick<=650||is_down(key))continue;
+            button(key,false,now);
+            ++recovered_releases_;
+        }
+    }
+    uint64_t recovered_releases()const{std::scoped_lock lock(mutex_);return recovered_releases_;}
     bool non_sprint_action(uint64_t now)const{
         std::scoped_lock lock(mutex_);
         return !bindings_.valid||!permitted_||(down_&bindings_.actions&~bindings_.sprint).any()||

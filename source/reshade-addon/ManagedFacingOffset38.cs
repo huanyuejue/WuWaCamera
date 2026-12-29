@@ -38,11 +38,12 @@ namespace WuWaCamera {
                    (IntPtr)Read(Read(offsetActor,"ActorInternal"),"_NativePtr")!=offsetPawn||
                    CapabilityCompatibility.LocalInput(Read(offsetInput,CapabilityCompatibility.InputSpaceField))||(bool)Read(offsetInput,"InCameraFollowInput")||
                    (bool)Call(offsetInput,"IsActorRelativeMove")||(bool)Call(movement,"get_LockedRotation")||
-                   (bool)Read(movement,"IsSpecialMove")||Convert.ToInt32(Call(offsetState,"get_PositionState"))!=0||
+                   (bool)Read(movement,"IsSpecialMove")||Convert.ToInt32(Call(offsetState,"get_PositionState"))!=ECharPositionState.Ground||
                    Call(Read(offsetInput,"SkillComponent"),"get_CurrentSkill")!=null){observe(offsetPawn,3102,0);return;}
                 object animation=Read(movement,"AnimComp");
                 int direction=Convert.ToInt32(Call(offsetState,"get_DirectionState"));
-                if(direction==0||direction==1||Convert.ToSingle(Member(animation,"BattleIdleEndTime"))>0||(bool)Call(animation,"HasModelBuffer")){
+                if(direction==ECharDirectionState.LockDirection||direction==ECharDirectionState.AimDirection||
+                   Convert.ToSingle(Member(animation,"BattleIdleEndTime"))>0||(bool)Call(animation,"HasModelBuffer")){
                     observe(offsetPawn,3102,0);return;
                 }
                 int moveState=Convert.ToInt32(Call(offsetState,"get_MoveState"));

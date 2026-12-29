@@ -4,6 +4,7 @@
 #include "DrawIdentity.hpp"
 #include "HeadSectionIdentity.hpp"
 #include "MappedBufferEvidence.hpp"
+#include "IndependentUploads.hpp"
 #include "HeadProbeCheckpoint.hpp"
 #ifdef WUWA_EYE_IDENTITY_READ_ONLY
 #include "EyeIdentityAudit.hpp"
@@ -28,7 +29,7 @@ namespace wuwa_part_marker {
 using namespace reshade::api;
 inline thread_local bool internal{};
 struct Internal {bool old=internal;Internal(){internal=true;}~Internal(){internal=old;}};
-struct Need {shader_stage stage{};uint32_t reg{},space{},bytes{};};
+struct Need {shader_stage stage{};uint32_t reg{},space{},bytes{};bool bones{};};
 template<class Bind,class Draw,class Restore>void scoped_marker(Bind bind,Draw draw,Restore restore){
     struct Reset {Restore& restore;~Reset(){restore();}} reset{restore};bind();draw();
 }
@@ -43,7 +44,9 @@ inline std::vector<Need> shader_needs(const std::string& ir,shader_stage stage){
     const std::regex binding(R"(cbuffer\s+NA\s+NA\s+CB([0-9]+)\s+cb([0-9]+)(?:,space([0-9]+))?)");
     for(auto it=std::sregex_iterator(ir.begin()+static_cast<ptrdiff_t>(end),ir.end(),binding);it!=std::sregex_iterator();++it){
         const auto id=std::stoul((*it)[1]);if(id>=sizes.size())return {};
-        needs.push_back({stage,static_cast<uint32_t>(std::stoul((*it)[2])),(*it)[3].matched?static_cast<uint32_t>(std::stoul((*it)[3])):0,sizes[id]});
+        const bool bones=stage==shader_stage::vertex&&sizes[id]&&sizes[id]<=65536&&sizes[id]%48==0&&
+            ir.find("!{i32 "+std::to_string(id)+", %hostlayout.Bones*")!=std::string::npos;
+        needs.push_back({stage,static_cast<uint32_t>(std::stoul((*it)[2])),(*it)[3].matched?static_cast<uint32_t>(std::stoul((*it)[3])):0,sizes[id],bones});
     }
     return needs;
 }
@@ -79,16 +82,116 @@ class Marker {
     }
     ViewInfo (*describe_view_)(uintptr_t,uint64_t)=native_view;
     struct Shader {std::vector<uint8_t> bytes;std::vector<Need> needs;};
-    struct Pipeline {uint64_t hash{},vertex{};pipeline replacement{};std::vector<Need> needs;bool live{},constants_known{};uint64_t layout{};wuwa_draw_identity::Rule identity;bool pixel_contract{},depth_known{};depth_stencil_desc depth_state;};
+    struct Attribute {uint32_t slot{UINT32_MAX},offset{},format_id{};};
+    using SkinInputs=std::array<Attribute,4>;
+    struct Pipeline {uint64_t hash{},vertex{};pipeline replacement{};std::vector<Need> needs;bool live{},constants_known{};uint64_t layout{};wuwa_draw_identity::Rule identity;bool pixel_contract{},depth_known{};depth_stencil_desc depth_state;SkinInputs skin_inputs{};};
     struct Range {uint32_t param{};descriptor_range value;bool table{};};
     struct Binding {uint64_t layout{};uint32_t param{},binding{},array{};shader_stage stages{};buffer_range value;};
     struct Table {uint64_t layout{};uint32_t param{};shader_stage stages{};descriptor_table value;};
     struct Constants {uint64_t layout{};uint32_t param{};shader_stage stages{};std::array<uint32_t,64> values{};std::array<bool,64> valid{};};
-    struct Command {bool active{true};uintptr_t owner{};uint64_t application{};uint32_t targets{};std::array<uint64_t,8> rts{};uint64_t depth{},index{},index_offset{};uint32_t index_size{};std::array<uint64_t,4> vertices{},vertex_offsets{};std::array<uint32_t,4> strides{};std::array<float,6> viewport{};std::vector<Binding> bindings;std::vector<Table> tables;std::vector<Constants> constants;bool single_viewport{true},depth_changed{};
+    struct Command {bool active{true};uintptr_t owner{};uint64_t application{};uint32_t targets{};std::array<uint64_t,8> rts{};uint64_t depth{},index{},index_offset{};uint32_t index_size{};std::array<uint64_t,16> vertices{},vertex_offsets{};std::array<uint32_t,16> strides{};std::array<float,6> viewport{};std::vector<Binding> bindings;std::vector<Table> tables;std::vector<Constants> constants;bool single_viewport{true},depth_changed{};
         void reset_state(){active=false;application=0;targets=0;rts={};depth=0;index=0;index_offset=0;index_size=0;vertices={};vertex_offsets={};strides={};viewport={};bindings.clear();tables.clear();constants.clear();single_viewport=true;depth_changed=false;}
     };
+    static void inspect_skin_layout(SkinInputs& inputs,const input_element* elements,uint32_t count){
+        for(uint32_t i=0;i<count;++i){
+            const auto& e=elements[i];
+            if(!e.semantic||e.instance_step_rate)continue;
+            uint32_t index=e.semantic_index;
+            if(_stricmp(e.semantic,"BLENDINDICES")==0&&index<2)index=index?14:3;
+            else if(_stricmp(e.semantic,"BLENDWEIGHT")==0&&index<2)index=index?15:4;
+            else if(_stricmp(e.semantic,"ATTRIBUTE")!=0)continue;
+            if(index==3||index==4||index==14||index==15)
+                inputs[index<5?index-3:index-12]={e.buffer_binding,e.offset,static_cast<uint32_t>(e.format)};
+        }
+    }
+    struct SkinSample {
+        uint64_t tick{},shader{},depth{},color{},index{},palette_hash{};
+        uint32_t targets{},first{},count{},width{},matrix_rows{},bone_bytes{},bone_register{};
+        int family{},base{};
+        SkinInputs attributes{};
+        std::array<uint32_t,4> strides{};
+        std::array<const char*,4> streams{"ABSENT","ABSENT","ABSENT","ABSENT"};
+        const char* bones{"NOT_DECLARED"};
+    };
+    std::array<SkinSample,48> skin_samples_{};
+    uint64_t skin_checks_{},skin_matches_{},skin_window_{},skin_model_ok_{},skin_live_{},skin_declared_{},skin_view_ok_{};
+    unsigned skin_budget_{},skin_cursor_{};
+    void observe_skin(const Command& c,uint32_t first,uint32_t count,int base){
+        if(!live_||!verified_||faulted_||!c.depth||!c.index||!c.single_viewport||(c.targets!=7&&c.targets!=0))return;
+        const auto now=GetTickCount64();
+        if(now-skin_window_>=100){skin_window_=now;skin_budget_=12;}
+        if(!skin_budget_||(++skin_cursor_%17)!=0)return;
+        const auto it=pipelines_.find({c.owner,c.application});
+        if(it==pipelines_.end()||!it->second.live)return;
+        auto& p=it->second;
+        if(!p.identity.valid&&!p.constants_known)refresh(p);
+        if(!p.identity.valid)return;
+        const auto frame=wuwa_render_witness::bus.read();
+        if(frame.mode!=3||!frame.first_person_output||frame.exit_head_mask||!fresh(frame,now))return;
+        --skin_budget_;++skin_checks_;
+        const auto& m=p.identity.model;const auto& v=p.identity.view;
+        const auto model=constant(c,{shader_stage::vertex,m.reg,m.space,m.bytes},p.layout,64,true);
+        if(model.bytes.size()!=64||!wuwa_draw_identity::model_matches(model.bytes.data(),model.bytes.size(),frame.mesh_transform))return;
+        ++skin_model_ok_;
+        const auto view=constant(c,{shader_stage::vertex,v.reg,v.space,v.bytes},p.layout,1136,true);
+        if(view.bytes.size()!=1136||!wuwa_draw_identity::view_matches(view.bytes.data(),view.bytes.size(),frame.eye,frame.rotation,frame.fov,c.viewport[2],c.viewport[3]))return;
+        ++skin_view_ok_;
+        for(const auto& old:skin_samples_)
+            if(old.shader==p.vertex&&old.family==frame.asset_family&&old.targets==c.targets&&old.index==c.index&&
+               old.first==first&&old.count==count&&now-old.tick<3000)return;
+        SkinSample s;s.tick=now;s.family=frame.asset_family;s.shader=p.vertex;s.depth=c.depth;s.color=c.targets?c.rts[0]:0;
+        s.targets=c.targets;s.index=c.index;s.width=c.index_size;s.first=first;s.count=count;s.base=base;
+        s.attributes=p.skin_inputs;
+        for(size_t i=0;i<s.attributes.size();++i){
+            const auto& a=s.attributes[i];
+            if(a.slot==UINT32_MAX)continue;
+            if(a.slot>=c.vertices.size()||!c.vertices[a.slot]){s.streams[i]="NOT_BOUND";continue;}
+            s.strides[i]=c.strides[a.slot];
+            if(a.offset>=s.strides[i]||c.vertex_offsets[a.slot]>UINT64_MAX-a.offset){s.streams[i]="UNKNOWN_OFFSET";continue;}
+            s.streams[i]=buffers_.peek(c.owner,c.vertices[a.slot],c.vertex_offsets[a.slot]+a.offset,4).status;
+        }
+        for(const auto& need:p.needs)if(need.stage==shader_stage::vertex&&need.bones){
+            ++skin_declared_;s.bone_bytes=need.bytes;s.bone_register=need.reg;
+            const auto sample=constant(c,need,p.layout,0,true);s.bones=sample.status;
+            if(!sample.bytes.empty()){
+                ++skin_live_;
+                uint64_t hash=14695981039346656037ULL;
+                for(auto x:sample.bytes)hash=(hash^x)*1099511628211ULL;
+                s.palette_hash=hash;
+                for(size_t i=0;i+48<=sample.bytes.size();i+=48){
+                    float a[12];std::memcpy(a,sample.bytes.data()+i,48);
+                    if(std::all_of(a,a+12,[](float x){return std::isfinite(x);})&&
+                       std::any_of(a,a+12,[](float x){return x!=0;}))++s.matrix_rows;
+                }
+            }
+            break;
+        }
+        skin_samples_[skin_matches_++%skin_samples_.size()]=s;
+        skin_budget_=0;
+    }
+    void report_skin(std::ostream& out)const{
+        out<<R"({"checks":)"<<skin_checks_<<R"(,"model":)"<<skin_model_ok_<<R"(,"view":)"<<skin_view_ok_
+           <<R"(,"samples":)"<<skin_matches_<<R"(,"declared":)"<<skin_declared_<<R"(,"live":)"<<skin_live_<<R"(,"recent":[)";
+        bool comma=false;
+        for(const auto& s:skin_samples_)if(s.tick){
+            if(comma)out<<',';comma=true;
+            out<<R"({"tick":)"<<s.tick<<R"(,"family":)"<<s.family<<R"(,"vs":)"<<s.shader
+               <<R"(,"targets":)"<<s.targets<<R"(,"rt0":)"<<s.color<<R"(,"depth":)"<<s.depth
+               <<R"(,"ib":)"<<s.index<<R"(,"width":)"<<s.width<<R"(,"first":)"<<s.first<<R"(,"count":)"<<s.count<<R"(,"base":)"<<s.base
+               <<R"(,"bones":")"<<s.bones<<R"(","cb":)"<<s.bone_register<<R"(,"bytes":)"<<s.bone_bytes
+               <<R"(,"finite_nonzero_blocks":)"<<s.matrix_rows<<R"(,"digest":)"<<s.palette_hash<<R"(,"attributes":[)";
+            for(size_t i=0;i<4;++i){
+                const auto& a=s.attributes[i];if(i)out<<',';
+                if(a.slot==UINT32_MAX)out<<"null";
+                else out<<'['<<a.slot<<','<<a.offset<<','<<a.format_id<<','<<s.strides[i]<<",\""<<s.streams[i]<<"\"]";
+            }
+            out<<"]}";
+        }
+        out<<"]}";
+    }
     struct MainPassProof {uintptr_t owner{};std::array<uint64_t,8> rts{};uint64_t depth{},epoch{};std::array<float,6> viewport{};wuwa_render_witness::Frame frame;std::array<unsigned char,144> view;std::array<unsigned char,64> model;};
     std::vector<MainPassProof> main_pass_proofs_;
+    wuwa_render_witness::Bus::Snapshot topology_snapshot_{};
     uint64_t topology_strict_{},topology_cached_{},topology_pass_continuity_{},topology_async_main_{};std::array<uint64_t,12> topology_rejects_{};
     wuwa_topology_diagnostics::Recorder topology_diagnostics_;
     struct Part {uint64_t hash{},marked_binds{},draws{},samples{},ready_samples{},ready_sequence{};int label{};};
@@ -132,6 +235,7 @@ class Marker {
     std::vector<std::pair<device*,pipeline>> retained_;
     std::vector<Part> parts_;
     std::map<std::pair<uint64_t,uint32_t>,Part> auxiliary_;
+    IndependentUploads uploads_;
     MappedBuffers buffers_;
     wuwa_head_probe::CheckpointWriter writer_;
     std::filesystem::path directory_;
@@ -282,7 +386,7 @@ class Marker {
         }
         return nullptr;
     }
-    Evidence constant(const Command& state,const Need& need,uint64_t active_layout,size_t prefix=0){
+    Evidence constant(const Command& state,const Need& need,uint64_t active_layout,size_t prefix=0,bool observe_only=false){
         Evidence out;out.need=need;buffer_range buffer{};bool found=false;
         const auto capture=prefix?(std::min)(prefix,static_cast<size_t>(need.bytes)):need.bytes;
         for(const auto& item:state.bindings){
@@ -313,8 +417,10 @@ class Marker {
         }
         out.resource=buffer.buffer.handle;out.offset=buffer.offset;
         if(buffer.size<need.bytes){out.status="CBV_SMALLER_THAN_SHADER_LAYOUT";return out;}
-        auto read=buffers_.read(state.owner,buffer.buffer.handle,buffer.offset,capture,need.bytes);
+        auto read=observe_only?buffers_.peek(state.owner,buffer.buffer.handle,buffer.offset,capture):
+            buffers_.read(state.owner,buffer.buffer.handle,buffer.offset,capture,need.bytes);
         out.generation=read.generation;out.status=read.status;out.bytes=std::move(read.bytes);
+        if(observe_only)return out;
         if(out.bytes.empty()&&need.bytes<=MappedBuffers::max_constant_bytes){
             auto* owner=reinterpret_cast<device*>(state.owner);const auto desc=owner->get_resource_desc(buffer.buffer);
             if(desc.type==resource_type::buffer&&(desc.heap==memory_heap::upload||desc.heap==memory_heap::scratch)&&
@@ -460,9 +566,10 @@ public:
         live_=true;enabled_=false;head_requested_=false;capture_until_=0;
     }
     struct TopologyBinding {uintptr_t owner{};uint64_t index{},offset{};uint32_t width{},targets{};};
-    TopologyBinding topology_binding(command_list* list){
+    TopologyBinding topology_binding(command_list* list,uint32_t first=0,uint32_t count=0,int base=0){
         std::scoped_lock lock(mutex_);const auto found=commands_.find(reinterpret_cast<uintptr_t>(list));
         if(found==commands_.end()||!found->second.active)return {};const auto& c=found->second;
+        if(count)observe_skin(c,first,count,base);
         return {c.owner,c.index,c.index_offset,c.index_size,c.targets};
     }
     void topology_dynamic(command_list* list,uint32_t count,const dynamic_state* states,const uint32_t* values){
@@ -488,7 +595,9 @@ public:
         if(model.bytes.size()!=64)return reject(5);
         const auto view=constant(c,{shader_stage::vertex,v.reg,v.space,v.bytes},p.layout,1136);
         if(view.bytes.size()!=1136)return reject(6);
-        const auto now=GetTickCount64();const auto snapshots=wuwa_render_witness::bus.snapshot();
+        const auto now=GetTickCount64();
+        wuwa_render_witness::bus.refresh(topology_snapshot_);
+        const auto& snapshots=topology_snapshot_;
         if(!fresh(snapshots.current,now)||!snapshots.current.asset_family||
            (snapshots.current.mode==3&&!snapshots.current.first_person_output))return reject(7);
         std::array<unsigned char,144> signature{};std::memcpy(signature.data(),view.bytes.data(),64);std::memcpy(signature.data()+64,view.bytes.data()+768,64);std::memcpy(signature.data()+128,view.bytes.data()+1120,16);
@@ -556,7 +665,7 @@ public:
         if(internal)return;std::scoped_lock lock(mutex_);const auto id=reinterpret_cast<uintptr_t>(owner);
         std::erase_if(main_pass_proofs_,[&](const auto& p){return p.owner==id&&(p.depth==view.handle||std::find(p.rts.begin(),p.rts.end(),view.handle)!=p.rts.end());});
     }
-    void topology_report(std::ostream& out,bool detailed=true){std::scoped_lock lock(mutex_);detailed=detailed||faulted_;out<<"{\"strict\":"<<topology_strict_<<",\"exact_pass_reuse\":"<<topology_cached_<<",\"main_pass_rotation_continuity\":"<<topology_pass_continuity_<<",\"main_async_model_view\":"<<topology_async_main_<<",\"rejects\":[";for(size_t i=0;i<topology_rejects_.size();++i){if(i)out<<',';out<<topology_rejects_[i];}out<<"],\"detailed_diagnostics\":"<<(detailed?"true":"false")<<",\"diagnostics\":";topology_diagnostics_.report(out,detailed);out<<'}';}
+    void topology_report(std::ostream& out,bool detailed=true){std::scoped_lock lock(mutex_);detailed=detailed||faulted_;out<<"{\"strict\":"<<topology_strict_<<",\"exact_pass_reuse\":"<<topology_cached_<<",\"main_pass_rotation_continuity\":"<<topology_pass_continuity_<<",\"main_async_model_view\":"<<topology_async_main_<<",\"rejects\":[";for(size_t i=0;i<topology_rejects_.size();++i){if(i)out<<',';out<<topology_rejects_[i];}out<<"],\"detailed_diagnostics\":"<<(detailed?"true":"false")<<",\"diagnostics\":";topology_diagnostics_.report(out,detailed);out<<",\"skin_probe\":";report_skin(out);out<<'}';}
     void shader(uint64_t hash,const std::string& original){
         std::filesystem::path runtime;
         {std::scoped_lock lock(shader_mutex_);if(shaders_.contains(hash)||runtime_path_.empty())return;
@@ -642,7 +751,12 @@ public:
         if(!pipeline_capacity(pipeline_key))return;
         if(topology_identity_only_)topology_primitives_[pipeline_key]=topology;
         if(prepared.bytes.empty()){
-            pipelines_[pipeline_key]={hash,vertex,{},std::move(needs),true,vertex_known,layout.handle,rule,pixel_contract,depth_known,depth_state};return;
+            auto& pipeline_data=pipelines_[pipeline_key];
+            pipeline_data={hash,vertex,{},std::move(needs),true,vertex_known,layout.handle,rule,pixel_contract,depth_known,depth_state};
+            for(uint32_t i=0;i<count;++i)if(objects[i].type==pipeline_subobject_type::input_layout&&objects[i].data){
+                inspect_skin_layout(pipeline_data.skin_inputs,static_cast<const input_element*>(objects[i].data),objects[i].count);
+            }
+            return;
         }
         if(retained_.size()>=256){limit(2);pipelines_[pipeline_key]={hash,vertex,{},std::move(needs),true,vertex_known,layout.handle,rule,pixel_contract,depth_known,depth_state};return;}
         std::vector<pipeline_subobject> copy(objects,objects+count);auto replacement_shader=*pixel;
@@ -663,7 +777,7 @@ public:
         std::erase_if(pipelines_,[&](const auto& item){return item.first.first==id;});std::erase_if(layouts_,[&](const auto& item){return item.first.first==id;});
         std::erase_if(root_constants_,[&](const auto& item){return item.first.first==id;});std::erase_if(descriptors_,[&](const auto& item){return std::get<0>(item.first)==id;});
         commands_.clear();topology_lists_.clear();std::erase_if(topology_primitives_,[&](const auto& item){return item.first.first==id;});
-        buffers_.clear_owner(id);head_sections_.clear();head_model_={};head_requested_=false;(void)writer_.wait();status(GetTickCount64());
+        uploads_.release(id);buffers_.clear_owner(id);head_sections_.clear();head_model_={};head_requested_=false;(void)writer_.wait();status(GetTickCount64());
     }
     void bind(command_list* list,pipeline_stage stages,pipeline application){
         if(internal||!live_)return;std::scoped_lock lock(mutex_);if(!live_)return;auto* state=command(list);if(!state)return;
@@ -756,7 +870,7 @@ public:
     void targets(command_list* list,uint32_t count,const resource_view* targets,resource_view depth){std::scoped_lock lock(mutex_);if(auto* state=command(list)){state->targets=count;state->depth=depth.handle;state->rts={};for(uint32_t i=0;i<std::min(count,8U)&&targets;++i)state->rts[i]=targets[i].handle;}}
     void index(command_list* list,resource buffer,uint64_t offset,uint32_t size){std::scoped_lock lock(mutex_);if(auto* state=command(list)){state->index=buffer.handle;state->index_offset=offset;state->index_size=size;}}
     void vertices(command_list* list,uint32_t first,uint32_t count,const reshade::api::resource* buffers,const uint64_t* offsets,const uint32_t* strides){
-        if(!buffers||first>=4)return;std::scoped_lock lock(mutex_);if(auto* state=command(list))for(uint32_t i=0;i<std::min(count,4-first);++i){
+        if(!buffers||first>=16)return;std::scoped_lock lock(mutex_);if(auto* state=command(list))for(uint32_t i=0;i<std::min(count,16-first);++i){
             state->vertices[first+i]=buffers[i].handle;state->vertex_offsets[first+i]=offsets?offsets[i]:0;state->strides[first+i]=strides?strides[i]:0;
         }
     }
@@ -824,8 +938,66 @@ public:
             }
         }
     }
-    void resource(device* owner,const resource_desc& desc,resource buffer){if(desc.type==resource_type::buffer&&(!topology_identity_only_||desc.heap!=memory_heap::default_))buffers_.resource(reinterpret_cast<uintptr_t>(owner),buffer.handle,desc.buffer.size);}
-    void destroy_resource(device* owner,reshade::api::resource buffer){const auto id=reinterpret_cast<uintptr_t>(owner);buffers_.destroy(id,buffer.handle);std::scoped_lock lock(mutex_);head_sections_.clear_resource(id,buffer.handle);}
+    void binding_upload(device* owner,reshade::api::resource dest,uint64_t offset,uint64_t size,
+                        const void* data,uint64_t source,uint64_t start){
+        if(internal)return;
+        static_assert(static_cast<uint32_t>(memory_heap::upload)==2);
+        IndependentUploads::Request q;
+        {
+            std::scoped_lock lock(mutex_);
+            const auto id=reinterpret_cast<uintptr_t>(owner);
+            q=uploads_.begin(id,dest.handle,offset,size,source,start);
+        }
+        if(!q.size)return;
+        std::vector<unsigned char> bytes;
+        if(data)bytes=IndependentUploads::read(q,data);
+        else if(q.cpu){
+            Internal guard;
+            void* ptr=nullptr;
+            if(owner->map_buffer_region({source},start,q.size,map_access::read_only,&ptr)){
+                struct Unmap {
+                    device* d;uint64_t handle;
+                    ~Unmap(){d->unmap_buffer_region({handle});}
+                } unmap{owner,source};
+                bytes=IndependentUploads::read(q,ptr);
+            }
+        }
+        std::scoped_lock lock(mutex_);
+        uploads_.finish(q,std::move(bytes));
+    }
+    void resource(device* owner,const resource_desc& desc,resource buffer,const subresource_data* data=nullptr){
+        if(desc.type!=resource_type::buffer)return;
+        if(!internal){
+            std::scoped_lock lock(mutex_);
+            const auto id=reinterpret_cast<uintptr_t>(owner);
+            uploads_.create(id,buffer.handle,desc.buffer.size,static_cast<uint32_t>(desc.heap));
+        }
+        if(data&&data->data)binding_upload(owner,buffer,0,desc.buffer.size,data->data,0,0);
+        if((!topology_identity_only_||desc.heap!=memory_heap::default_))buffers_.resource(reinterpret_cast<uintptr_t>(owner),buffer.handle,desc.buffer.size);}
+    void destroy_resource(device* owner,reshade::api::resource buffer){const auto id=reinterpret_cast<uintptr_t>(owner);buffers_.destroy(id,buffer.handle);std::scoped_lock lock(mutex_);uploads_.destroy(id,buffer.handle);head_sections_.clear_resource(id,buffer.handle);}
+    bool independent_input(command_list* list,const TopologyBinding& b,wuwa_independent::Binding& key,wuwa_independent::Input& in){
+        std::scoped_lock lock(mutex_);
+        const auto found=commands_.find(reinterpret_cast<uintptr_t>(list));
+        if(found==commands_.end())return false;
+        const auto& c=found->second;
+        if(!c.active||c.owner!=b.owner||c.index!=b.index||c.targets!=b.targets||c.index_offset||
+           c.vertex_offsets[0]||c.vertex_offsets[4]||c.strides[0]!=12||(c.strides[4]!=8&&c.strides[4]!=16))return false;
+        const auto p=pipelines_.find({c.owner,c.application});
+        if(p==pipelines_.end())return false;
+        const auto& i=p->second.skin_inputs[0];
+        const auto& w=p->second.skin_inputs[1];
+        in.stride=c.strides[4];
+        if(in.stride==16){
+            const auto& i2=p->second.skin_inputs[2];
+            const auto& w2=p->second.skin_inputs[3];
+            if(i2.slot!=4||w2.slot!=4||i2.offset!=4||w2.offset!=12||
+               i2.format_id!=i.format_id||w2.format_id!=w.format_id)return false;
+        }
+        if(i.slot!=4||w.slot!=4||i.offset||w.offset!=in.stride/2||
+           i.format_id!=static_cast<uint32_t>(format::r8g8b8a8_uint)||
+           w.format_id!=static_cast<uint32_t>(format::r8g8b8a8_unorm))return false;
+        return uploads_.input(c.owner,{c.index,c.vertices[0],c.vertices[4]},key,in);
+    }
     void mapped(device* owner,reshade::api::resource buffer,uint64_t offset,uint64_t size,void** data){buffers_.mapped(reinterpret_cast<uintptr_t>(owner),buffer.handle,offset,size,data?*data:nullptr);}
     void unmapped(device* owner,reshade::api::resource buffer){buffers_.unmapped(reinterpret_cast<uintptr_t>(owner),buffer.handle);}
     void draw(command_list* list,uint32_t count,uint32_t instances,uint32_t first,int32_t vertex,uint32_t first_instance,bool marked=false,bool excluded=false){

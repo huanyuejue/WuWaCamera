@@ -83,6 +83,20 @@ public:
         }
         buffer.pointer=nullptr;
     }
+    // Observation only. Do not arm unmap capture, use stale shadows or map a resource.
+    Read peek(uintptr_t owner,uint64_t handle,uint64_t offset,size_t size){
+        std::scoped_lock lock(mutex_);
+        Read result;
+        const auto it=buffers_.find({owner,handle});
+        if(it==buffers_.end())return result;
+        const auto& b=it->second;result.generation=b.generation;
+        if(!b.pointer||!size||size>max_constant_bytes||offset<b.offset||
+           offset-b.offset>b.length||size>b.length-(offset-b.offset)){
+            result.status="NO_LIVE_RANGE";return result;
+        }
+        result.status=stable_copy(b.pointer+(offset-b.offset),size,result.bytes)?"OK_LIVE_MAPPING":"UNSTABLE";
+        return result;
+    }
     Read read(uintptr_t owner,uint64_t handle,uint64_t offset,size_t size,size_t required=0){
         std::scoped_lock lock(mutex_);Read result;
         const auto it=buffers_.find({owner,handle});if(it==buffers_.end())return result;

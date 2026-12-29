@@ -1,5 +1,6 @@
 #pragma once
-#include "BodyMoveInput.hpp"
+#include "BodyMoveIntent.hpp"
+#include <array>
 #include <cmath>
 #include <cstdint>
 

@@ -40,6 +40,13 @@ public:
             std::scoped_lock lock(mutex_);if(!path_.empty())return true;
             limit_=limit;detailed_=detailed;path_=directory/L"WuWaCamera.log";
             prune_legacy_backup();
+            std::error_code ec;
+            const auto old_size=std::filesystem::file_size(path_,ec);
+            if(!ec&&old_size>0&&old_size<=log_limit){
+                std::filesystem::copy_file(path_,directory/L"WuWaCamera.previous.log",
+                    std::filesystem::copy_options::overwrite_existing,ec);
+                if(ec)fail();
+            }
             bytes_=0;
             std::ofstream file(path_,std::ios::binary|std::ios::trunc);
             if(!file){path_.clear();return fail();}return true;
