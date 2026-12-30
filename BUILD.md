@@ -1,6 +1,8 @@
-# WuWaCamera 1.3.4 · Wuthering Waves 4.0
+# WuWaCamera 1.3.5 · Wuthering Waves 4.0
 
 [中文首页](README.md) · [English overview](README.en.md)
+
+当前源码的运行日志标识为 `1.3.5-4.0-universal`。下表仅列已发布的安装包。移动与机甲的离线检查见[维护测试](tests/movement/README.md)。
 
 | Distribution | Internal build | SHA-256 of WuWaCamera.addon64 |
 |---|---|---|

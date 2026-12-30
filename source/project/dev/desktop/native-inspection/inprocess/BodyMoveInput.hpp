@@ -70,6 +70,12 @@ class Input {
         }
     }
 public:
+    bool movement_released()const{
+        std::scoped_lock lock(mutex_);
+        if(!bindings_.valid)return false;
+        for(auto key:bindings_.movement)if(GetAsyncKeyState(static_cast<int>(key))&0x8000)return false;
+        return true;
+    }
     bool configured()const{std::scoped_lock lock(mutex_);return bindings_.valid;}
     // Controller axes can resume without a single Win32 keyboard or mouse event.
     template<class IsDown>

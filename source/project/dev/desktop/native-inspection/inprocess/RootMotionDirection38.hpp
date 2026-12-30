@@ -22,7 +22,7 @@ public:
         uint64_t epoch{},action{},tick{};
         DWORD thread{};
         float x{},y{};
-        bool valid{};
+        bool valid{},reverse_start{};
     };
     using Scope=bool(*)(const Context&);
     using Native=float*(__fastcall*)(uintptr_t,float*,const float*,float);
@@ -34,7 +34,7 @@ private:
     Native original_{};
     bool ready_{},failed_{};
     const char* install_stage_{"NOT_ATTEMPTED"};
-    uint64_t arms_{},calls_{},corrected_{},denied_{};
+    uint64_t reverse_start_arms_{},arms_{},calls_{},corrected_{},denied_{};
     struct Event {uint64_t tick{};float before_x{},before_y{},after_x{},after_y{},z{};};
     std::array<Event,16> events_{};
     inline static Control* instance_{};
@@ -54,22 +54,26 @@ public:
     void clear(){std::scoped_lock lock(mutex_);source_={};armed_={};}
     void disarm(){std::scoped_lock lock(mutex_);armed_={};}
     void observe(const wuwa_body_evidence::Target& target,uint64_t epoch,uint64_t action,uint64_t now,
-                 float forward,float right,float x,float y){
+                 float forward,float right,float x,float y,bool reverse_start=false){
         std::scoped_lock lock(mutex_);
         if(source_.target!=target||source_.epoch!=epoch||source_.action!=action)source_={};
         const bool pressed=std::hypot(forward,right)>0.0001f;
         if(pressed){
             source_={target,epoch,action,now,GetCurrentThreadId(),x,y,
-                std::isfinite(x)&&std::isfinite(y)&&std::hypot(x,y)>0.0001f};
-        }else if(source_.valid)source_.tick=now;
+                std::isfinite(x)&&std::isfinite(y)&&std::hypot(x,y)>0.0001f,reverse_start};
+        }else if(source_.valid){source_.tick=now;source_.reverse_start=false;}
     }
     bool arm(uintptr_t pawn,int state){
         std::scoped_lock lock(mutex_);armed_={};const auto now=GetTickCount64();
         const bool moving=state==2||state==3||state==4||state==5;
-        if(!moving){source_={};return false;}
+        // Ground locomotion can still report Stand on the first backward input.
+        const bool starting=state==1&&source_.reverse_start;
+        if(!moving&&!starting){source_={};return false;}
         if(!ready_||failed_||!source_.valid||source_.target.pawn!=pawn||source_.thread!=GetCurrentThreadId()||
            now<source_.tick||now-source_.tick>50)return false;
-        armed_=source_;armed_.tick=now;++arms_;return true;
+        armed_=source_;armed_.tick=now;++arms_;
+        if(starting)++reverse_start_arms_;
+        return true;
     }
     bool install(uintptr_t base,Scope scope){
         std::scoped_lock lock(mutex_);
@@ -109,7 +113,7 @@ public:
     }
     void report(std::ostream& out)const{
         std::scoped_lock lock(mutex_);
-        out<<"{\"ready\":"<<ready_<<",\"failed\":"<<failed_<<",\"stage\":\""<<install_stage_<<"\",\"arms\":"<<arms_<<",\"calls\":"<<calls_
+        out<<"{\"ready\":"<<ready_<<",\"failed\":"<<failed_<<",\"stage\":\""<<install_stage_<<"\",\"arms\":"<<arms_<<",\"reverse_start_arms\":"<<reverse_start_arms_<<",\"calls\":"<<calls_
            <<",\"corrected\":"<<corrected_<<",\"denied\":"<<denied_
            <<",\"root_mode_written\":false,\"vertical_written\":false,\"events\":[";
         const auto count=(std::min)(corrected_,static_cast<uint64_t>(events_.size()));

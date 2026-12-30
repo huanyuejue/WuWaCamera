@@ -121,7 +121,7 @@ namespace WuWaCamera {
         private static readonly System.Collections.Generic.List<string> panelActions = new System.Collections.Generic.List<string>();
         private static PropertyInfo inputSettingsInstance, inputDistributeInstance;
         private static MethodInfo isInputKeyDown, isAllowZoomInput, isAllowMoveInput, inputActionKeyMap;
-        private static bool quickAdjustBound, quickAdjustFailed, gamepadCycleL3WasDown;
+        private static bool quickAdjustBound, quickAdjustFailed;
         [ThreadStatic] private static bool inputActionReentered;
         [ThreadStatic] private static InputChordFilter inputChords;
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
@@ -862,6 +862,85 @@ namespace WuWaCamera {
             if (block) return true;
             return originalInputAction != null && originalInputAction(ctrl, action, pressed);
         }
+        // Only reconcile a held axis on entry or when input ownership changes.
+        // A fresh device sample is required, including the left stick for gamepad input.
+        internal sealed class EntryMotion {
+            private IntPtr pawn,owner;
+            private bool pad,done;
+            private float elapsed,unchanged,lastX,lastY;
+            internal void Reset(){pawn=owner=IntPtr.Zero;}
+            internal bool Pending(IntPtr player,IntPtr controller,bool gamepad,float dt){
+                if(player!=pawn||controller!=owner||gamepad!=pad){
+                    pawn=player;owner=controller;pad=gamepad;done=false;
+                    elapsed=unchanged=lastX=lastY=0;
+                }
+                if(done)return false;
+                elapsed+=dt;
+                if(elapsed>2)done=true;
+                return !done;
+            }
+            internal bool Stale(float x,float y,bool neutral,float dt){
+                if(!neutral||!Finite(x)||!Finite(y)||Math.Abs(x)>1.001f||Math.Abs(y)>1.001f||
+                    (Math.Abs(x)<0.0001f&&Math.Abs(y)<0.0001f)){
+                    unchanged=0;lastX=lastY=0;return false;
+                }
+                if(x!=lastX||y!=lastY){lastX=x;lastY=y;unchanged=0;return false;}
+                unchanged+=Math.Min(dt,0.05f);
+                if(unchanged<0.3f)return false;
+                done=true;return true;
+            }
+        }
+        private static readonly EntryMotion entryMotion=new EntryMotion();
+        private static bool entryUnavailable;
+        private static void CheckEntryMotion(object input,IntPtr pawn,IntPtr owner,float dt){
+            if(entryUnavailable||gamepadMode==null||follow==null)return;
+            try{
+                BindQuickAdjust();
+                if(quickAdjustFailed||isAllowMoveInput==null)return;
+                object dist=inputDistributeInstance.GetValue(null,null);
+                if(input==null||pawn==IntPtr.Zero||owner==IntPtr.Zero||!Finite(dt)||dt<=0||dt>.25f||
+                   dist==null||!GameOwnsForeground()||!(bool)isAllowMoveInput.Invoke(dist,null)){
+                    entryMotion.Reset();return;
+                }
+                bool pad=gamepadMode();
+                if(!entryMotion.Pending(pawn,owner,pad,dt))return;
+                object move=Call(input,"GetMoveVectorCache");
+                float x=Convert.ToSingle(Member(move,"X")),y=Convert.ToSingle(Member(move,"Y"));
+                if(!entryMotion.Stale(x,y,follow(pawn,owner,pad?1:0,dt,47)==1,dt))return;
+                object state=Read(input,"StateComp"),skill=Read(input,"SkillComponent");
+                if(state==null||skill==null||Convert.ToInt32(Call(state,"get_PositionState"))!=0||
+                   Call(skill,"get_CurrentSkill")!=null||(bool)Call(input,"IsActorRelativeMove")||
+                   (bool)Read(input,"InCameraFollowInput"))return;
+                ReleaseEntryAxes(input,x,y);
+            }catch(TargetInvocationException){entryUnavailable=true;observe(48);}
+             catch(MissingMemberException){entryUnavailable=true;observe(48);}
+        }
+        private static void ReleaseEntryAxes(object input,float x,float y){
+            Type source=input.GetType(),axis=source.Assembly.GetType("CSharpScript.Game.Input.EInputAxis");
+            Type ctrl=source.Assembly.GetType("CSharpScript.Game.Input.InputController");
+            if(axis==null||ctrl==null)throw new MissingMemberException("Movement axis types");
+            MethodInfo read=RequiredMethod(source,"QueryInputAxis",new Type[]{axis});
+            MethodInfo clear=RequiredMethod(source,"ClearSingleAxisInput",new Type[]{axis,typeof(bool)});
+            MethodInfo send=RequiredMethod(ctrl,"InputAxis",new Type[]{axis,typeof(float),typeof(bool)});
+            PropertyInfo instance=ctrl.GetProperty("Instance",BindingFlags.Public|BindingFlags.Static|BindingFlags.FlattenHierarchy);
+            FieldInfo forward=axis.GetField("MoveForward"),right=axis.GetField("MoveRight");
+            if(instance==null||forward==null||right==null)throw new MissingMemberException("Movement axis mapping");
+            object controller=instance.GetValue(null,null);
+            if(controller==null)return;
+            object[] axes={forward.GetValue(null),right.GetValue(null)};
+            float[] values={x,y};
+            for(int i=0;i<2;i++){
+                if(values[i]==0)continue;
+                object raw=read.Invoke(input,new object[]{axes[i]});
+                if(!(raw is float)||(float)raw!=values[i])return;
+            }
+            for(int i=0;i<2;i++){
+                if(values[i]==0)continue;
+                send.Invoke(controller,new object[]{axes[i],0f,false});
+                clear.Invoke(input,new object[]{axes[i],false});
+            }
+            observe(47);
+        }
         private static bool AllowGamepadCameraInput() {
             object dist=inputDistributeInstance==null?null:inputDistributeInstance.GetValue(null,null);
             return dist==null||isAllowZoomInput==null||(bool)isAllowZoomInput.Invoke(dist,null);
@@ -890,19 +969,12 @@ namespace WuWaCamera {
                 }
             } catch { inputChords=null; }
         }
-        private static void SampleGamepadCycle(object camera, IntPtr pawn, IntPtr owner, float dt) {
-            if (follow == null || !Finite(dt) || dt <= 0 || dt > 0.25f) { gamepadCycleL3WasDown = false; return; }
-            try {
-                if (follow(pawn, owner, -1, dt, 40) != 1) { gamepadCycleL3WasDown = false; return; }
-                BindQuickAdjust();
-                if (gamepadMode == null || !gamepadMode() || quickAdjustFailed || !AllowGamepadCameraInput()) { gamepadCycleL3WasDown = false; return; }
-                bool l1 = IsGamepadKeyDown("Gamepad_LeftShoulder");
-                bool l3 = IsGamepadKeyDown("Gamepad_LeftThumbstick");
-                if (l1 && l3 && !gamepadCycleL3WasDown) {
-                    follow(pawn, owner, 1, dt, 40);
-                }
-                gamepadCycleL3WasDown = l3;
-            } catch { inputChords=null; gamepadCycleL3WasDown = false; }
+        private static void SampleGamepadCycle(IntPtr pawn, IntPtr owner, float dt) {
+            if(follow==null || !Finite(dt) || dt<=0 || dt>0.25f)return;
+            if(follow(IntPtr.Zero,IntPtr.Zero,0,0,46)!=1)return;
+            BindQuickAdjust();
+            if(!quickAdjustFailed && AllowGamepadCameraInput() && GameOwnsForeground())
+                follow(pawn,owner,1,dt,40);
         }
         private static bool OwnedBackwardInput(object input) {
             object camera = activeCamera == null ? null : activeCamera.Target;
@@ -1376,6 +1448,7 @@ namespace WuWaCamera {
                     if (setPanelLook != null && follow != null)
                         UpdatePanelLook(pawn != null && follow(IntPtr.Zero, IntPtr.Zero, 0, dt, 41) == 1 && GameOwnsForeground() ? owner : null);
                     object currentCamera = current.GetValue(camera), desiredCamera = desired.GetValue(camera);
+                    if(pawn==null||owner==null||currentCamera==null||desiredCamera==null)entryMotion.Reset();
                     if(inputChords!=null&&(pawn==null||owner==null||currentCamera==null||desiredCamera==null||
                        gamepadMode==null||!gamepadMode()||!GameOwnsForeground()||!AllowGamepadCameraInput()))inputChords=null;
                     if (pawn != null && owner != null && currentCamera != null && desiredCamera != null) {
@@ -1394,7 +1467,7 @@ namespace WuWaCamera {
                             }
                             SampleZoom(camera,pawnId,ownerId,dt);
                             SampleQuickAdjust(camera,pawnId,ownerId,dt);
-                            SampleGamepadCycle(camera,pawnId,ownerId,dt);
+                            SampleGamepadCycle(pawnId,ownerId,dt);
                             try { SampleDynamicFov(camera,pawnId,ownerId,dt); }
                             catch { follow(pawnId,ownerId,0,dt,36); observe(31); }
                             SampleSurface(camera,pawnId,ownerId,dt);
@@ -1406,6 +1479,7 @@ namespace WuWaCamera {
                                 p=(float)pitch.GetValue(gravityRotation);y=(float)yaw.GetValue(gravityRotation);r=(float)roll.GetValue(gravityRotation);
                             }
                             object inputObject=cameraInput.GetValue(camera);
+                            CheckEntryMotion(inputObject,pawnId,ownerId,dt);
                             if(inputObject!=null){
                                 object actor=Read(inputObject,"ActorComp");
                                 if(actor!=null)follow(pawnId,ownerId,(float)yawInGravity.Invoke(null,new object[]{Member(actor,"ActorRotationProxy")}),dt,8);

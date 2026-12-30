@@ -46,7 +46,7 @@ class Bridge {
     std::atomic<float> reverse_sprint_target_speed_{},reverse_sprint_actual_speed_{};
     std::atomic<bool> anim_rate_active_{};
     std::array<std::atomic<uint64_t>,6> view_follow_gate_counts_{};
-    std::atomic<bool> view_faulted_{},view_prepared_{},runtime_faulted_{},live_world_admitted_{true};std::atomic<uint64_t> view_writes_{},view_exceptions_{};
+    std::atomic<bool> view_faulted_{},view_prepared_{},runtime_faulted_{},live_world_admitted_{true};std::atomic<uint64_t> view_writes_{},view_exceptions_{},move_releases_{},move_release_errors_{};
     void* view_helper_image_{};void* facing_helper_image_{};
     std::atomic<void*> cinema_release_{};
     std::atomic<DWORD> cinema_owner_thread_{};
@@ -62,7 +62,7 @@ class Bridge {
     bool duplicate_assembly_{};
     bool hud_require_contract_{};
     std::atomic<bool> prepared_{},faulted_{},enabled_{};std::atomic<DWORD> facing_thread_{};
-    std::atomic<uint64_t> trial_walks_{},trial_hovers_{},trial_misses_{};
+    std::atomic<uint64_t> trial_hovers_{},trial_misses_{};
     std::atomic<uint64_t> trial_stops_{},trial_water_writes_{};
     std::atomic<uint64_t> native_calls_{},identity_calls_{},owned_calls_{},writes_{},exceptions_{};
     std::atomic<uint64_t> query_calls_{},thread_rejected_{},missing_calls_{},gate_calls_{};
@@ -109,15 +109,15 @@ class Bridge {
         if(!self->facing_active_.load(std::memory_order_acquire)){SetLastError(error);return 0;}
         try{
             if(allowed==2||allowed==-5){
-                if(self->prepared_&&!self->faulted_&&wuwa_settings::trial_facing.load()){
+                if(self->prepared_&&!self->faulted_){
                     const auto view=wuwa_render_witness::bus.read();
                     const auto now=GetTickCount64();
-                    if(view.trial_hover&&view.mode==3&&view.first_person_output&&view.pawn==pawn&&view.tick&&
+                    if(view.mecha_hover&&view.mode==3&&view.first_person_output&&view.pawn==pawn&&view.tick&&
                        now>=view.tick&&now-view.tick<=100&&wuwa_settings::store.body_preference().enabled){
                         if(allowed==-5){SetLastError(error);return 1;}
                         DWORD empty{};
                         self->facing_thread_.compare_exchange_strong(empty,GetCurrentThreadId());
-                        if(self->facing_thread_==GetCurrentThreadId())result=524288|(view.trial_water?1048576:0);
+                        if(self->facing_thread_==GetCurrentThreadId())result=524288|(view.mecha_water?1048576:0);
                     }
                 }
                 SetLastError(error);return result;
@@ -146,11 +146,6 @@ class Bridge {
                     else result=0;
                 }
                 if(wuwa_body_facing::bridge.managed_owner(pawn))result|=262144;
-                if((result&65536)&&allowed==1&&wuwa_settings::trial_facing.load()){
-                    const auto view=wuwa_render_witness::bus.read();
-                    const auto now=GetTickCount64();
-                    if(view.trial_move&&view.pawn==pawn&&view.tick&&now>=view.tick&&now-view.tick<=100)result|=524288;
-                }
             }
         }catch(...){self->faulted_=true;result=0;}
         SetLastError(error);return result;
@@ -159,7 +154,6 @@ class Bridge {
         auto* self=instance_;const auto saved=GetLastError();
         try{
             if(error){self->faulted_=true;++self->exceptions_;}
-            else if(result==3200)++self->trial_walks_;
             else if(result==3201)++self->trial_hovers_;
             else if(result==3202)++self->trial_misses_;
             else if(result==3203)++self->trial_stops_;
@@ -402,16 +396,30 @@ class Bridge {
         else if(result==38)++instance_->zoom_capability_errors_;
         else if(result==39)++instance_->shoulder_capability_errors_;
         else if(result==41)++instance_->view_exceptions_;
+        else if(result==47)++instance_->move_releases_;
+        else if(result==48)++instance_->move_release_errors_;
         else if(result==-2)++instance_->form_exceptions_;
         else if(result<0){instance_->view_faulted_=true;wuwa_view_guard::guard.ready=false;++instance_->view_exceptions_;}
         SetLastError(error);
     }
     static int __cdecl view_follow(uintptr_t pawn,uintptr_t controller,float requested,float dt,int complete){
         const auto error=GetLastError();int result{};float actual{};
+        if(complete==43){
+            // I keep the standalone panel filtering actions even when no camera module owns a view.
+            SetLastError(error);
+            return wuwa_panel_cursor::control.consumes_actions()?1:0;
+        }
+        if(complete==46){
+            const auto tap=wuwa_settings::gamepad_tap_time.exchange(0);
+            const bool recent=tap&&GetTickCount64()-tap<250;
+            SetLastError(error);
+            return recent?1:0;
+        }
         if(!instance_->view_active_.load(std::memory_order_acquire)){SetLastError(error);return 0;}
         try{
-            if(complete==43){
-                result=wuwa_panel_cursor::control.consumes_actions()?1:0;
+            if(complete==47){
+                const auto idle=(requested>0?wuwa_settings::pad_idle_tick:wuwa_settings::movement_idle_tick).load();
+                result=idle&&GetTickCount64()-idle<=75?1:0;
             }else if(complete==42){
                 wuwa_panel_cursor::control.look_owner.store(controller);
             }else if(complete==41){
@@ -445,7 +453,7 @@ class Bridge {
         if(visible==16)instance_->observe_hud(false);
         SetLastError(error);return result;
     }
-    void prepare_view(void* game,void* engine,void* domain){
+    void prepare_view(void* game,void* engine,void* domain,bool activate){
 #ifdef WUWA_SIDE_FIXTURE
         if(fixture_view_preparer_){fixture_view_preparer_(game,domain);return;}
 #endif
@@ -527,9 +535,9 @@ class Bridge {
         command_method_=reinterpret_cast<uintptr_t>(command_target);command_helper_=reinterpret_cast<uintptr_t>(command_code);
         sprint_method_=reinterpret_cast<uintptr_t>(sprint_target);sprint_helper_=reinterpret_cast<uintptr_t>(sprint_code);
         view_method_=reinterpret_cast<uintptr_t>(target);view_helper_=reinterpret_cast<uintptr_t>(code);
-        if(!sprint_hook_.safe_enable())throw std::runtime_error("Sprint detour enable failed");
-        if(!command_hook_.safe_enable()){(void)sprint_hook_.safe_disable();throw std::runtime_error("Input command detour enable failed");}
-        if(!view_hook_.safe_enable()){(void)command_hook_.safe_disable();(void)sprint_hook_.safe_disable();throw std::runtime_error("View detour enable failed");}
+        if(activate&&!sprint_hook_.safe_enable())throw std::runtime_error("Sprint detour enable failed");
+        if(activate&&!command_hook_.safe_enable()){(void)sprint_hook_.safe_disable();throw std::runtime_error("Input command detour enable failed");}
+        if(activate&&!view_hook_.safe_enable()){(void)command_hook_.safe_disable();(void)sprint_hook_.safe_disable();throw std::runtime_error("View detour enable failed");}
         try {
             auto* dist_type=mono<void*>("mono_class_from_name",game,"CSharpScript.Game.Ui","InputDistributeController");
             auto* dist_target_m=dist_type?mono<void*>("mono_class_get_method_from_name",dist_type,"InputAction",2):nullptr;
@@ -570,17 +578,17 @@ class Bridge {
                             void* proj_args[]{&proj_trampoline};
                             void* proj_exc{};
                             (void)mono<void*>("mono_runtime_invoke",proj_set,static_cast<void*>(nullptr),proj_args,&proj_exc);
-                            if(proj_exc||!project_hook_.safe_enable())project_hook_.reset();
+                            if(proj_exc||(activate&&!project_hook_.safe_enable()))project_hook_.reset();
                         }
                     }
                 }
                 sensory_notice(-1,project_hook_?"[FP_Sensory][Panini] project_hook active":"[FP_Sensory][Panini] project_hook skipped");
             }catch(...){project_hook_.reset();sensory_notice(-1,"[FP_Sensory][Panini] project_hook faulted");}
         }
-        view_active_.store(true,std::memory_order_release);
-        view_disabled_=false;
-        wuwa_view_guard::guard.ready=true;
-        view_stage_="READY_PENDING_NEAR_EYE_SCOPE";
+        view_active_.store(activate,std::memory_order_release);
+        view_disabled_=!activate;
+        wuwa_view_guard::guard.ready=activate;
+        view_stage_=activate?"READY_PENDING_NEAR_EYE_SCOPE":"DISABLED_BY_USER";
     }
     void prepare(){
         if(runtime_faulted_||!live_world_admitted_.load(std::memory_order_acquire))return;
@@ -590,7 +598,7 @@ class Bridge {
         const bool want_hud=cfg.immersive_hud||(cfg.enable_shoulder&&cfg.shoulder_idle_cinema&&wuwa_settings::idle_cinema_hud_wanted);
         const bool want_hud_or_proj=want_hud||want_view;
         if(want_hud_or_proj&&hud_game_image_.load(std::memory_order_acquire))observe_hud(true);
-        const bool need_view=want_view&&!view_prepared_.load(std::memory_order_acquire)&&!view_faulted_.load(std::memory_order_acquire);
+        const bool need_view=(want_view||wuwa_settings::settings_panel_visible.load())&&!view_prepared_.load(std::memory_order_acquire)&&!view_faulted_.load(std::memory_order_acquire);
         const bool need_facing=want_facing&&!prepared_.load(std::memory_order_acquire)&&!faulted_.load(std::memory_order_acquire);
         const bool need_hud_discovery=want_hud_or_proj&&!hud_game_image_.load(std::memory_order_acquire);
         if(!need_view&&!need_facing&&!need_hud_discovery){
@@ -649,12 +657,12 @@ class Bridge {
             GetPrivateProfileIntW(L"Diagnostic",L"ValidateKnown38Contract",0,(directory_.parent_path()/L"WuWaCameraReShade.ini").c_str())==1;
         if(want_hud_or_proj)observe_hud(true);
         auto* domain=mono<void*>("mono_domain_get");
-        if(want_view&&!view_prepared_&&!view_faulted_){
+        if(need_view&&!view_prepared_&&!view_faulted_){
             view_disabled_=false;
             try{
                 const int compatible=(wuwa_client::update38()||!assembly_profile||audit_known38)?verify_game_contract(audit_known38,true):1;
                 if(compatible<0){view_stage_="GAME_CONTRACT_MISMATCH";view_faulted_=true;}
-                else if(compatible>0){prepare_view(images.second[0],images.second[2],domain);view_prepared_=true;}
+                else if(compatible>0){prepare_view(images.second[0],images.second[2],domain,want_view);view_prepared_=true;}
             }catch(const std::exception& error){view_error_=error.what();view_faulted_=true;wuwa_view_guard::guard.ready=false;++view_exceptions_;}
             catch(...){view_error_="Unidentified view helper exception";view_faulted_=true;wuwa_view_guard::guard.ready=false;++view_exceptions_;}
             sync_diagnostics();
@@ -744,7 +752,7 @@ public:
         if(runtime_faulted_.load(std::memory_order_acquire))return false;
         const bool want_view=enable_first_person||enable_shoulder;
         if(enable_first_person&&!prepared_.load(std::memory_order_acquire)&&!faulted_.load(std::memory_order_acquire))return true;
-        if(want_view&&!view_prepared_.load(std::memory_order_acquire)&&!view_faulted_.load(std::memory_order_acquire))return true;
+        if((want_view||wuwa_settings::settings_panel_visible.load())&&!view_prepared_.load(std::memory_order_acquire)&&!view_faulted_.load(std::memory_order_acquire))return true;
         if((enable_hud||want_view)&&!wuwa_immersive_hud::bridge.is_prepared()&&!wuwa_immersive_hud::bridge.is_failed())return true;
         return false;
     }
@@ -817,6 +825,15 @@ public:
                     view_disabled_=false;view_stage_="WAITING_FOR_VERIFIED_RUNTIME";changed=true;
                 }
             }
+            if(view_prepared_.load(std::memory_order_acquire)&&!view_faulted_.load(std::memory_order_acquire)&&!want_view){
+                const bool panel_input=wuwa_settings::settings_panel_visible.load(std::memory_order_acquire);
+                if(panel_input){
+                    if(input_action_hook_&&!input_action_hook_.enabled()&&input_action_hook_.safe_enable())changed=true;
+                }else if(input_action_hook_&&input_action_hook_.enabled()&&!view_active_.load(std::memory_order_acquire)){
+                    bool kept=false;(void)input_action_hook_.safe_disable(&kept);
+                    if(!input_action_hook_.enabled())changed=true;
+                }
+            }
             if(changed||faulted_||view_faulted_)sync_diagnostics();
         }catch(...){}
     }
@@ -860,7 +877,6 @@ public:
            <<",\"passed\":"<<offset_events_[2]<<",\"errors\":"<<offset_events_[3]<<",\"root_motion_mode_written\":false},"
            <<"\"prepared\":"<<(prepared_?"true":"false")<<",\"faulted\":"<<(faulted_?"true":"false")
            <<",\"enabled\":"<<(enabled_?"true":"false")<<",\"native_calls\":"<<native_calls_
-           <<",\"trial_facing\":"<<wuwa_settings::trial_facing.load()<<",\"trial_ground\":"<<trial_walks_
            <<",\"trial_hover\":"<<trial_hovers_<<",\"trial_unavailable\":"<<trial_misses_
            <<",\"trial_stop\":"<<trial_stops_<<",\"trial_water_writes\":"<<trial_water_writes_
            <<",\"identity_calls\":"<<identity_calls_<<",\"owned_calls\":"<<owned_calls_<<",\"writes\":"<<writes_
@@ -896,7 +912,7 @@ public:
         for(size_t i=0;i<6;++i){if(i)out<<',';out<<view_follow_gate_counts_[i];}out<<"],\"view_follow_denied\":"<<view_follow_denied_
             <<",\"sprint_method\":"<<sprint_method_<<",\"sprint_helper\":"<<sprint_helper_<<",\"sprint_blocked\":"<<sprint_blocked_<<",\"sprint_passed\":"<<sprint_passed_<<",\"sprint_errors\":"<<sprint_errors_<<",\"sprint_released\":"<<sprint_released_
             <<",\"command_method\":"<<command_method_<<",\"command_helper\":"<<command_helper_<<",\"backward_commands_blocked\":"<<backward_commands_blocked_<<",\"commands_passed\":"<<commands_passed_<<",\"command_errors\":"<<command_errors_
-            <<",\"view_exceptions\":"<<view_exceptions_<<",\"form_exceptions\":"<<form_exceptions_<<",\"view_method\":"<<view_method_<<",\"view_helper\":"<<view_helper_<<",\"view_method_size\":"<<view_size_<<",\"view_guard\":";
+            <<",\"view_exceptions\":"<<view_exceptions_<<",\"move_releases\":"<<move_releases_<<",\"move_release_errors\":"<<move_release_errors_<<",\"form_exceptions\":"<<form_exceptions_<<",\"view_method\":"<<view_method_<<",\"view_helper\":"<<view_helper_<<",\"view_method_size\":"<<view_size_<<",\"view_guard\":";
         wuwa_view_guard::guard.report(out);out<<",\"input_action_hook\":"<<(input_action_hook_?"true":"false")<<",\"panini_project_hook\":"<<(project_hook_?"true":"false")<<",\"shoulder_zoom\":";wuwa_shoulder_zoom::control.report(out);
         out<<",\"gravity_follow_writes\":"<<gravity_writes_<<",\"gravity_follow_denied\":"<<gravity_denied_<<",\"gravity_follow_errors\":"<<gravity_errors_;
         out<<",\"swim_surface_errors\":"<<surface_errors_<<",\"water_actor_errors\":"<<water_actor_errors_<<",\"swim_surface\":";wuwa_swim_surface::state.report(out);

@@ -40,74 +40,32 @@ inline Quat blend(Quat a,Quat b,float amount){
     if(length<0.0001f)return {0,0,0,1};
     for(auto& x:result)x/=std::sqrt(length);return result;
 }
+// The calibrated face already includes mesh rotation and gravity in world space.
 class Follow {
-    Quat offset_{0,0,0,1};
-    Quat neutral_{0,0,0,1};
+    Vec world_{};
+    float player_yaw_{},look_yaw_{};
+    bool steering_ready_{};
     uint64_t tick_{};
-    bool ready_{};
-    float last_yaw_{};
 public:
-    void reset(){offset_=neutral_={0,0,0,1};tick_=0;ready_=false;last_yaw_=0;}
-    Quat face_frame(float control_yaw)const{
-        const float safe_yaw=std::isfinite(control_yaw)?control_yaw:0.0f;
-        const auto heading=quaternion({0,safe_yaw,0});
-        return ready_?multiply(heading,offset_):heading;
+    void reset(){tick_=0;steering_ready_=false;look_yaw_=0;}
+    void track(const Vec& world,uint64_t now){
+        if(!recent(now))steering_ready_=false;
+        world_=world;tick_=now;
     }
-    Vec apply(const Vec& head,const Vec& body,const Vec& control,uint64_t now,bool valid,int stability,int motion,bool neutral=false,bool direct_head=false){
-        if(!wuwa_eye::finite(control)){reset();return control;}
-        Quat target{0,0,0,1};
-        if(valid&&wuwa_eye::finite(head)&&wuwa_eye::finite(body)){
-            // Remove the bind orientation on the right, then express world motion
-            // in the actor's horizontal frame. A tilted bind frame is not a camera axis.
-            const auto heading=quaternion({0,body[1],0});
-            target=multiply(multiply(multiply(inverse(heading),quaternion(head)),inverse(quaternion(body))),heading);
-            // Renew neutral as a quiet standing pose settles after an entry blend.
-            if(neutral)neutral_=target;
-            target=multiply(target,inverse(neutral_));
-            const auto forward=rotate(target,{1,0,0});
-            if(forward[0]>.8f){
-                auto relative=angles(target);
-                const float roll=std::abs(relative[2]);
-                if(roll<16.0f){
-                    relative[2]*=std::clamp((roll-4.0f)/12.0f,0.0f,1.0f);
-                    target=quaternion(relative);
-                }
-            }
-            float amount=static_cast<float>(std::clamp(motion,0,100))/100;
-            if(direct_head&&amount>0&&amount<1){
-                // Dampen small movements, but reach the actual pose before the identity
-                // interpolation changes its shortest arc at a half-turn.
-                constexpr float radians_to_degrees=57.29577951308232f;
-                const float excursion=2*std::acos(std::clamp(std::abs(target[3]),0.0f,1.0f))*radians_to_degrees;
-                const float t=std::clamp((excursion-25.0f)/95.0f,0.0f,1.0f);
-                amount=std::lerp(amount,1.0f,t*t*(3.0f-2.0f*t));
-            }
-            target=blend({0,0,0,1},target,amount);
-        }
-        if(!ready_||now<tick_||now-tick_>250){
-            offset_=direct_head?target:Quat{0,0,0,1};tick_=now;ready_=true;last_yaw_=control[1];
-            const auto heading=quaternion({0,control[1],0});
-            const auto look=quaternion({control[0],0,control[2]});
-            const auto result=angles(multiply(multiply(heading,offset_),look),last_yaw_);
-            last_yaw_=result[1];return result;
-        }
-        const float level=static_cast<float>(std::clamp(stability,0,100))/100;
-        const float dt=static_cast<float>(now-tick_);
-        const float tau=valid?(direct_head?12.0f:(5+level*60)):150.0f;
-        const float alpha=-std::expm1(-dt/tau);
-        float dot{};for(size_t i=0;i<4;++i)dot+=offset_[i]*target[i];
-        const float angle=2*std::acos(std::clamp(std::abs(dot),0.0f,1.0f));
-        // Bound the animation delta; direct full-head mode tracks rapid swings closely while filtering single-frame noise.
-        const float rate=direct_head?0.0314159f:0.01256637f;
-        const float amount=angle>0?std::min(alpha,dt*rate/angle):alpha;
-        offset_=blend(offset_,target,amount);tick_=now;
-        // Animation turns in the body's frame; player pitch follows that turn.
-        // Applying animation yaw after player pitch manufactures a camera bank.
-        const auto heading=quaternion({0,control[1],0});
-        const auto look=quaternion({control[0],0,control[2]});
-        const auto result=angles(multiply(multiply(heading,offset_),look),last_yaw_);
-        last_yaw_=result[1];return result;
+    bool recent(uint64_t now)const{return tick_&&now>=tick_&&now-tick_<=100;}
+    Vec look(const Vec& control,float actor_yaw,bool has_heading){
+        // The face already carries the actor's turn. Only add the uncompleted
+        // part of the player's turn, never the previous frame's camera rotation.
+        const float remaining=std::remainder(control[1]-actor_yaw,360.0f);
+        if(!has_heading)look_yaw_=0;
+        else if(!steering_ready_||std::abs(std::remainder(control[1]-player_yaw_,360.0f))>0.0001f)
+            look_yaw_=remaining;
+        else if(remaining*look_yaw_<=0)look_yaw_=0;
+        else if(std::abs(remaining)<std::abs(look_yaw_))look_yaw_=remaining;
+        player_yaw_=control[1];steering_ready_=has_heading;
+        return angles(multiply(face_frame(),quaternion({control[0],look_yaw_,0})),world_[1]);
     }
+    Quat face_frame()const{return quaternion(world_);}
 };
 class Position {
     Vec delta_{};

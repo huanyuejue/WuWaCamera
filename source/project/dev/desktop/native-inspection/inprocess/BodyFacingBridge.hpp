@@ -265,7 +265,8 @@ public:
         const bool scope=soft_scope(target,now);soft_scope_rejected_+=!scope;
         if(intent&&scope&&guard.allowed&&frame.valid&&!frame.action&&((mode&255)==1||(mode&255)==2))
             wuwa_root_direction::control.observe(target,frame.epoch,frame.action_revision,now,
-                intent->forward,intent->right,intent->world_x,intent->world_y);
+                intent->forward,intent->right,intent->world_x,intent->world_y,
+                camera_relative&&decision.apply&&intent->straight_back(control[1]));
         else wuwa_root_direction::control.clear();
         const auto turn_speed=wuwa_settings::store.active().idle_turn_speed_dps;
         const float response=turn_speed>0?static_cast<float>(turn_speed)/wuwa_soft_body_turn::Policy::max_speed:1.0f;

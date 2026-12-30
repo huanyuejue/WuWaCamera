@@ -14,10 +14,10 @@ struct Sample {
     const char* reason{"NONE"};
 };
 class Evidence {
-    struct Stop {std::array<Sample,40> samples{};size_t count{};uint64_t released{},generation{},epoch{};uintptr_t pawn{};};
+    struct Stop {std::array<Sample,40> samples{};size_t count{};uint64_t released{},pressed{},generation{},epoch{};uintptr_t pawn{};};
     std::array<Stop,16> stops_{};
     std::array<Sample,8> before_{};
-    size_t next_{},total_{},before_next_{},before_count_{};
+    size_t next_{},total_{},releases_{},before_next_{},before_count_{};
     uint64_t last_sample_{},generation_{},epoch_{};
     uintptr_t pawn_{};
     bool backward_{},sideways_{},active_{};
@@ -31,30 +31,34 @@ public:
         const bool back=value.forward< -0.0001f;
         const bool side=std::abs(value.forward)<=0.0001f&&std::abs(value.right)>0.0001f;
         const bool release=(backward_&&!back)||(sideways_&&!side&&std::abs(value.forward)<=0.0001f&&std::abs(value.right)<=0.0001f);
+        const bool press=!backward_&&back;
         backward_=back;sideways_=side;
-        if(release){
-            auto& stop=stops_[next_];stop=Stop{};stop.released=value.tick;stop.pawn=pawn;stop.generation=generation;stop.epoch=epoch;
+        if(release||press){
+            auto& stop=stops_[next_];stop=Stop{};
+            if(press)stop.pressed=value.tick;else {stop.released=value.tick;++releases_;}
+            stop.pawn=pawn;stop.generation=generation;stop.epoch=epoch;
             for(size_t i=0;i<before_count_;++i)stop.samples[stop.count++]=before_[(before_next_+8-before_count_+i)%8];
             next_=(next_+1)%stops_.size();++total_;active_=true;
         }
-        if(!release&&last_sample_&&value.tick-last_sample_<16)return;
+        if(!press&&!release&&last_sample_&&value.tick-last_sample_<16)return;
         last_sample_=value.tick;
         if(active_){
             auto& stop=stops_[(next_+stops_.size()-1)%stops_.size()];
-            if(value.tick>=stop.released&&value.tick-stop.released<=500&&stop.count<stop.samples.size())stop.samples[stop.count++]=value;
+            const auto start=stop.pressed?stop.pressed:stop.released;
+            if(value.tick>=start&&value.tick-start<=500&&stop.count<stop.samples.size())stop.samples[stop.count++]=value;
             else active_=false;
         }
         before_[before_next_]=value;before_next_=(before_next_+1)%before_.size();before_count_=(std::min)(before_count_+1,before_.size());
     }
     void report(std::ostream& out)const{
         const auto precision=out.precision();out<<std::setprecision(std::numeric_limits<float>::max_digits10);
-        out<<"{\"read_only\":true,\"stop_count\":"<<total_<<",\"capacity\":16,"
+        out<<"{\"read_only\":true,\"stop_count\":"<<releases_<<",\"start_count\":"<<(total_-releases_)<<",\"capacity\":16,"
            <<"\"columns\":[\"tick\",\"forward_axis\",\"right_axis\",\"committed_world_x\",\"committed_world_y\","
            <<"\"root_x\",\"root_y\",\"velocity_x\",\"velocity_y\",\"root_yaw\",\"control_yaw\",\"keyboard_mask\",\"action\",\"policy_apply\",\"reason\"],\"events\":[";
         const auto count=(std::min)(total_,stops_.size());
         for(size_t i=0;i<count;++i){
             if(i)out<<',';const auto& stop=stops_[(next_+stops_.size()-count+i)%stops_.size()];
-            out<<"{\"released\":"<<stop.released<<",\"pawn\":"<<stop.pawn<<",\"generation\":"<<stop.generation
+            out<<"{\"pressed\":"<<stop.pressed<<",\"released\":"<<stop.released<<",\"pawn\":"<<stop.pawn<<",\"generation\":"<<stop.generation
                <<",\"input_epoch\":"<<stop.epoch<<",\"samples\":[";
             for(size_t j=0;j<stop.count;++j){
                 if(j)out<<',';const auto& s=stop.samples[j];

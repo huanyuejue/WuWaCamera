@@ -2,6 +2,7 @@
 #include "NativeDesktopBridge.hpp"
 #include "FirstPersonFadeState.hpp"
 #include "ViewSwitchFade.hpp"
+#include <array>
 #include <atomic>
 #ifdef WUWA_SETTINGS_PANEL
 #include "FirstPersonPanel.hpp"
@@ -9,6 +10,8 @@
 #include "ShoulderZoom.hpp"
 #include "IdleShowcaseDirector.hpp"
 #include "AttackPreviewInput.hpp"
+#include "PanelGamepadInput.hpp"
+#include "PsTouchpad.hpp"
 #ifdef WUWA_BODY_MOVE_ARBITRATION
 #include "BodyMoveInput.hpp"
 #endif
@@ -20,6 +23,9 @@
 namespace wuwa_window {
 inline constexpr UINT cleanup_message=WM_APP+0x53a;
 inline constexpr LPARAM cleanup_cookie=0x57555741;
+#ifdef WUWA_SETTINGS_PANEL
+inline constexpr UINT_PTR gamepad_timer=0x57574131;
+#endif
 #ifdef WUWA_CONTINUOUS_SHOULDER
 inline constexpr bool continuous=true;
 inline constexpr uint64_t session_limit_ms=600000;
@@ -43,6 +49,13 @@ struct Context {
     std::atomic<bool> panel_failed{false};
     std::atomic<uint64_t> look_input_tick{};
     std::atomic<bool> raw_mouse_seen{false};
+    wuwa_panel_pad::Source gamepad_;
+    wuwa_panel_pad::Chord panel_chord_,hud_chord_;
+    wuwa_touchpad::Reader touchpad_;
+    bool hud_hide_key_down_{},sony_active_{},xbox_used_{};
+    std::atomic<uint64_t> sony_presses{},cycle_taps{};
+    wuwa_panel_pad::RevealHold reveal_hold_;
+    WORD last_buttons_{};
     int cinema_mouse_x{},cinema_mouse_y{};
     bool cinema_mouse_known{};
     std::atomic<int> free_look_mouse_x{},free_look_mouse_y{};
@@ -281,9 +294,112 @@ inline bool settings_input_ready(){
 }
 inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM data);
 
+#ifdef WUWA_SETTINGS_PANEL
+inline void toggle_settings_panel(Context& ctx,HWND window,bool from_gamepad){
+    ctx.clear_panel_input();
+    wuwa_overlay_panel::state.close(window);
+    ctx.panel_failed=!ctx.panel.toggle(window,from_gamepad);
+    settings_owner=ctx.panel_failed.load()?nullptr:window;
+    wuwa_overlay_panel::state.gdi(ctx.panel.handle());
+    if(ctx.panel_open())ctx.release_body();
+}
+// I read the HUD shortcut keyboard state independently from camera ownership so the
+// hotkeys also work in menus where no camera view is eligible.
+inline bool async_key_down(UINT vk){
+    switch(vk){
+    case VK_MENU:return ((GetAsyncKeyState(VK_MENU)|GetAsyncKeyState(VK_LMENU)|GetAsyncKeyState(VK_RMENU))&0x8000)!=0;
+    case VK_CONTROL:return ((GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_LCONTROL)|GetAsyncKeyState(VK_RCONTROL))&0x8000)!=0;
+    case VK_SHIFT:return ((GetAsyncKeyState(VK_SHIFT)|GetAsyncKeyState(VK_LSHIFT)|GetAsyncKeyState(VK_RSHIFT))&0x8000)!=0;
+    default:return vk<256&&(GetAsyncKeyState(static_cast<int>(vk))&0x8000)!=0;
+    }
+}
+inline uint32_t async_modifiers(){
+    return (async_key_down(VK_CONTROL)?wuwa_keys::ctrl:0)|(async_key_down(VK_SHIFT)?wuwa_keys::shift:0)|(async_key_down(VK_MENU)?wuwa_keys::alt:0);
+}
+inline bool async_hud_binding_down(const wuwa_keys::Binding& binding){
+    if(binding.key==VK_MENU)return async_modifiers()==wuwa_keys::alt;
+    return async_key_down(binding.key)&&async_modifiers()==binding.modifiers;
+}
+inline void cancel_panel_gestures(Context& ctx){
+    ctx.panel_chord_.cancel();
+    ctx.hud_chord_.cancel();
+    ctx.reveal_hold_.update(true,false,0);
+    ctx.touchpad_.close();
+    ctx.last_buttons_=0;
+    wuwa_settings::hud_reveal_until=0;
+    wuwa_settings::gamepad_tap_time=0;
+}
+inline void poll_hud_shortcuts(Context& ctx,const wuwa_settings::Values& v,uint64_t now,
+                               bool active,wuwa_touchpad::Direction swipe,wuwa_panel_pad::Gesture chord){
+    const bool hide_down=async_hud_binding_down(wuwa_settings::keyboard_binding_at(v,3));
+    const bool toggle=hide_down&&!ctx.hud_hide_key_down_;
+    ctx.hud_hide_key_down_=hide_down;
+    const bool hold=ctx.reveal_hold_.update(async_hud_binding_down(wuwa_settings::keyboard_binding_at(v,2)),active,now);
+    if(!active)return;
+    if(toggle||swipe==wuwa_touchpad::Direction::down||chord==wuwa_panel_pad::Gesture::hold){
+        wuwa_settings::hud_reveal_until=0;
+        wuwa_settings::hud_hide_all_active=!wuwa_settings::hud_hide_all_active.load();
+    }else if(hold||swipe==wuwa_touchpad::Direction::up||chord==wuwa_panel_pad::Gesture::tap){
+        wuwa_settings::hud_reveal_until=now+5000;
+    }
+}
+inline void poll_settings_gamepad(Context& ctx,HWND window){
+    using namespace wuwa_panel_pad;
+    const auto now=GetTickCount64();
+    const auto v=wuwa_settings::store.get();
+    const bool foreground=ctx.foreground();
+    const bool allowed=foreground&&!ctx.panel_open();
+    const bool hud=allowed&&v.immersive_hud&&v.hud_shortcuts;
+    bool disconnected=false;
+    const WORD xbox=ctx.gamepad_.poll(&disconnected);
+    auto swipe=wuwa_touchpad::Direction::none;
+    if(foreground)swipe=ctx.touchpad_.poll(now,hud);
+    else ctx.touchpad_.close();
+    const WORD sony=ctx.touchpad_.buttons();
+#ifdef WUWA_BODY_MOVE_ARBITRATION
+    const bool sony_present=ctx.touchpad_.connected();
+    const bool idle=allowed&&!ctx.gamepad_.moving&&(!sony_present||ctx.touchpad_.centered(now))&&
+                    ctx.body_input.movement_released();
+    wuwa_settings::movement_idle_tick=idle?now:0;
+    wuwa_settings::pad_idle_tick=idle&&(sony_present||ctx.gamepad_.connected)?now:0;
+#endif
+    // Keep one physical source until release. A mirrored XInput report cannot add buttons.
+    if(!ctx.last_buttons_){
+        ctx.sony_active_=sony!=0;
+        if(sony)++ctx.sony_presses;
+    }
+    if(foreground){
+        if(sony||swipe!=wuwa_touchpad::Direction::none)playstation=true;
+        else if(xbox||!ctx.touchpad_.connected())playstation=false;
+        else if(!ctx.sony_active_&&!ctx.last_buttons_&&!ctx.xbox_used_)playstation=true;
+        if(xbox&&!sony)ctx.xbox_used_=true;
+    }
+    const WORD buttons=ctx.sony_active_?sony:xbox;
+    ctx.last_buttons_=buttons;
+    if(ctx.sony_active_)disconnected=!ctx.touchpad_.connected();
+    const auto gesture=ctx.panel_chord_.update(buttons,camera_chord,allowed&&!disconnected,now);
+    const auto xbox_hud=ctx.hud_chord_.update(buttons,hud_chord,hud&&!disconnected&&!ctx.sony_active_,now);
+    if(!allowed||!wuwa_settings::gamepad_cycle_allowed.load())wuwa_settings::gamepad_tap_time=0;
+    else if(gesture==Gesture::tap){
+        ++ctx.cycle_taps;
+        wuwa_settings::gamepad_tap_time=now;
+    }
+    if(gesture==Gesture::hold){
+        wuwa_settings::gamepad_tap_time=0;
+        toggle_settings_panel(ctx,window,true);
+        if(ctx.panel.visible())ctx.panel.gamepad_adopt(buttons);
+    }
+    ctx.panel.gamepad_update(buttons,now);
+    poll_hud_shortcuts(ctx,v,now,hud&&gesture!=Gesture::hold,swipe,xbox_hud);
+}
+#endif
+
 inline bool restore_on_owner(Context& ctx) {
     settings_owner=nullptr;
 #ifdef WUWA_SETTINGS_PANEL
+    if(ctx.window.load())KillTimer(ctx.window.load(),gamepad_timer);
+    cancel_panel_gestures(ctx);
+    wuwa_settings::hud_hide_all_active=false;
     wuwa_overlay_panel::state.owner(nullptr);
     ctx.panel.destroy();
     wuwa_panel_cursor::control.stop();
@@ -310,6 +426,9 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
     try {
         if (message==WM_NCDESTROY) { (void)restore_on_owner(*ctx); }
         else if (ctx->enabled.load()) {
+#ifdef WUWA_SETTINGS_PANEL
+            if(message==WM_TIMER&&key==gamepad_timer){poll_settings_gamepad(*ctx,window);return 0;}
+#endif
             const bool key_down=message==WM_KEYDOWN || message==WM_SYSKEYDOWN;
 #ifdef WUWA_SETTINGS_PANEL
             if(key_down||message==WM_MOUSEWHEEL||message==WM_MOUSEHWHEEL||message==WM_LBUTTONDOWN||
@@ -317,6 +436,7 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
                message==WM_LBUTTONDBLCLK||message==WM_RBUTTONDBLCLK||message==WM_MBUTTONDBLCLK||message==WM_XBUTTONDBLCLK)
                 wuwa_settings::idle_cinema_activity=wuwa_idle_showcase::clock_us();
             if(message==WM_KILLFOCUS||(message==WM_ACTIVATEAPP&&!key)||message==WM_CANCELMODE){
+                cancel_panel_gestures(*ctx);
                 ctx->cancel_cinema();
             }
 #endif
@@ -498,14 +618,7 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
                 }
 #endif
 #ifdef WUWA_SETTINGS_PANEL
-                if(result.mode==-4){
-                    ctx->clear_panel_input();
-                    wuwa_overlay_panel::state.close(window);
-                    ctx->panel_failed=!ctx->panel.toggle(window);
-                    settings_owner=ctx->panel_failed.load()?nullptr:window;
-                    wuwa_overlay_panel::state.gdi(ctx->panel.handle());
-                    if(ctx->panel_open())ctx->release_body();
-                }
+                if(result.mode==-4)toggle_settings_panel(*ctx,window,false);
                 if(result.mode>=0&&result.mode!=3)ctx->panel.close();
 #endif
                 before.ctrl=(result.modifiers&wuwa_keys::ctrl)!=0;
@@ -587,7 +700,7 @@ inline bool install(Context& ctx,HWND window) {
     ctx.original=reinterpret_cast<WNDPROC>(prior);
     const bool installed=GetWindowLongPtrW(window,GWLP_WNDPROC)==reinterpret_cast<LONG_PTR>(&procedure);
 #ifdef WUWA_SETTINGS_PANEL
-    if(installed){wuwa_overlay_panel::state.owner(window);settings_owner=window;}
+    if(installed){wuwa_overlay_panel::state.owner(window);settings_owner=window;SetTimer(window,gamepad_timer,25,nullptr);}
 #endif
     ctx.installed.store(installed); ctx.ever_installed.store(installed); ctx.enabled.store(installed); ctx.restore_reason="INSTALLED";
     return installed;

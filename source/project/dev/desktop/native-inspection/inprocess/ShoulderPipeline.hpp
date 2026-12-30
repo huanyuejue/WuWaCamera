@@ -1169,9 +1169,6 @@ public:
             uintptr_t swim_surface_actor{};
             std::optional<wuwa_eye::Vec> swim_collision_origin;
             bool climbing=false;
-#ifdef WUWA_SETTINGS_PANEL
-            wuwa_eye::Vec full_rotation{};
-#endif
 #ifdef WUWA_WORLD_COLLISION
             const auto movement=(selected.mode==3||selected.mode==4||selected.mode==5)?action_state_source.read(anchor,base,now,form_view.mecha):wuwa_action_state::State{};
 #ifdef WUWA_SETTINGS_PANEL
@@ -1330,8 +1327,10 @@ public:
                         const auto target=wuwa_gravity_view::local(action_camera.sight_target,anchor.pivot,gravity);
                         focus_dist=std::hypot(target[0],target[1]);
                     }
-                    const auto arc=wuwa_shoulder_env::SideArcSmoother::arc_offsets(env_out.side_sign,env_target_sign,
-                        shoulder_env.side_velocity(),env_in.lateral_cm,focus_dist);
+                    const auto arc=shoulder_env.manual_arc()
+                        ? wuwa_shoulder_env::SideArcSmoother::arc_offsets(env_out.side_sign,env_target_sign,
+                            shoulder_env.side_velocity(),env_in.lateral_cm,focus_dist)
+                        : wuwa_shoulder_env::SideArcSmoother::wall_offsets(env_out.side_sign,env_in.lateral_cm);
                     side_arc.sync(env_out.side_sign,now,anchor.pawn,selected.generation);
                     active_profile.distance=std::max(70.0f,active_profile.distance*env_out.distance_scale)+arc.retreat_cm;
                     active_profile.lateral*=env_out.lateral_scale*env_out.distance_scale;
@@ -1409,18 +1408,14 @@ public:
                 wuwa_settings::follow_state=follow?wuwa_settings::FollowState::waiting:wuwa_settings::FollowState::off;
 #endif
                 bool calibrate_head_view=true;
-                bool neutral_head_view=true;
 #if defined(WUWA_SETTINGS_PANEL)&&defined(WUWA_BODY_MANAGED_FACING)
                 if(settings.full_head_rotation){
                     const auto signals=wuwa_action_signals::observer.read(anchor.pawn,anchor.controller,now);
-                    // Acquire during ordinary ground locomotion; standing is required
-                    // only to renew neutral, not to enable the selected follow mode.
+                    // Establish the face axes once in ordinary ground locomotion.
                     const bool ground_ok=movement.kind==wuwa_action_anchor::Kind::ground;
                     calibrate_head_view=ground_ok&&(signals.status!=1||
                         (!signals.performance&&!signals.skill&&!signals.state_skill&&signals.position==0&&
                         (signals.move>=1&&signals.move<=7)));
-                    neutral_head_view=ground_ok&&signals.status==1&&!signals.performance&&!signals.skill&&!signals.state_skill&&
-                        signals.position==0&&signals.move==1&&signals.state_stand==1&&signals.forward==0&&signals.right==0;
                 }
 #endif
                 const bool aerial_mecha=form_view.mecha&&movement.valid&&movement.mode==5;
@@ -1442,6 +1437,9 @@ public:
                 }
                 if(aerial_mecha)mecha_peak_eye_offset_=std::max(mecha_peak_eye_offset_,wuwa_collision::distance(reference,anchor.pivot));
                 auto character_view=head_source.character_view();
+#ifdef WUWA_SETTINGS_PANEL
+                const auto world_face=character_view.full_rotation;
+#endif
 #if defined(WUWA_SETTINGS_PANEL)&&defined(WUWA_WORLD_COLLISION)&&defined(WUWA_SELF_CLEARANCE)
                 // All first-person controls and animation angles below share the same
                 // upright frame. Bone positions and the collision backend stay in world space.
@@ -1481,7 +1479,7 @@ public:
                 }
 #endif
 #ifdef WUWA_SETTINGS_PANEL
-                auto body_reference=character_view.body_rotation,full_body_reference=character_view.body_full_rotation;
+                auto body_reference=character_view.body_rotation;
                 wuwa_head_rotation::Quat position_frame{0,0,0,1};bool position_frame_valid{};
                 if(wuwa_client::cn_layout()){
                     const auto heading=wuwa_actor_heading::read(anchor,source_reader_);
@@ -1527,11 +1525,10 @@ public:
                     if(settings.full_head_rotation&&!full_head_calibrated){
                         full_look.reset();face_look.reset();character_look.reset();
                         wuwa_settings::follow_state=wuwa_settings::FollowState::waiting;
-                    }else if(settings.full_head_rotation&&full_head_calibrated&&!stable_action){
-                        full_rotation=full_look.apply(character_view.full_rotation,full_body_reference,control,
-                            now,true,settings.follow_stability,settings.face_motion,neutral_head_view,true);
+                    }else if(settings.full_head_rotation&&full_head_calibrated){
+                        full_look.track(world_face,now);
                         cache.full_head_rotation=true;face_look.reset();character_look.reset();
-                        wuwa_settings::follow_drift_degrees.store(static_cast<int>(std::lround(std::abs(full_rotation[2]))));
+                        wuwa_settings::follow_drift_degrees.store(static_cast<int>(std::lround(std::abs(world_face[2]))));
                     }else{
                     full_look.reset();
                     const auto rotation=stable_action?
@@ -1550,12 +1547,9 @@ public:
 #ifdef WUWA_SETTINGS_PANEL
                 else {
                     character_look.reset();
-                    if(settings.full_head_rotation&&full_head_calibrated&&
-                        !(settings.climb_correction&&(climbing||climb_anchor_active))&&!swim_head_guard){
-                        const wuwa_eye::Vec control{input_pose.rotation[0],input_pose.rotation[1],input_pose.rotation[2]};
-                        full_rotation=full_look.apply({},{},control,now,false,settings.follow_stability,settings.face_motion);
+                    if(settings.full_head_rotation&&full_head_calibrated&&full_look.recent(now)){
                         cache.full_head_rotation=true;face_look.reset();
-                    }else if(follow&&!climbing&&!climb_anchor_active&&!swim_head_guard){
+                    }else if(follow&&!settings.full_head_rotation&&!climbing&&!climb_anchor_active&&!swim_head_guard){
                         full_look.reset();
                         const std::array<uint64_t,4> identity{anchor.pawn,0,head_source.asset_identity(),selected.generation};
                         if(identity!=look_identity){face_look.reset();look_identity=identity;}
@@ -1759,11 +1753,17 @@ public:
                     else if(movement.kind==wuwa_action_anchor::Kind::ground)
                         arm_framing_weight=std::clamp(fp_dyn_result_.locomotion_pull/1.8f,0.0f,1.0f);
                 }
+                const bool face_locked=cache.full_head_rotation&&!custom_look;
+                if(face_locked&&wuwa_eye::finite(head_source.raw_world())){
+                    solver_anchor.eye_candidate=head_source.raw_world();
+                    if(swim_head_guard&&swim_surface_floor)
+                        solver_anchor.eye_candidate[2]=std::max(solver_anchor.eye_candidate[2],*swim_surface_floor);
+                }
                 const float base_eye_vert_cm=settings.eye_custom_offset
                     ?static_cast<float>(settings.eye_vertical_tenths_cm)*0.1f
                     :(settings.eye_height==2?3.5f:(settings.eye_height==0?-2.5f:0.0f));
                 float high_eye_w=1.0f;
-                if(base_eye_vert_cm>0.0f&&head_source.model_eye_selected()){
+                if(!face_locked&&base_eye_vert_cm>0.0f&&head_source.model_eye_selected()){
                     // ECharPositionState: Ground=0; Air, Ride, RailSlide and the other traversal states are nonzero.
                     const bool special=(dyn_signals.status==1&&dyn_signals.position!=0)||
                         (movement.valid&&movement.kind!=wuwa_action_anchor::Kind::ground);
@@ -1771,14 +1771,14 @@ public:
                         {anchor.pawn,anchor.controller,anchor.root,body.mesh,body.asset,selected.generation},now,special);
                 }else eye_height_transition_.reset();
                 if(head_source.model_eye_selected()){
-                    const float raw_vert=std::clamp((base_eye_vert_cm>0.0f?(base_eye_vert_cm*high_eye_w):base_eye_vert_cm)+fp_hair_pose.motion_drop_cm,-6.0f,3.5f);
-                    const float eff_vert=raw_vert<0.0f?(raw_vert*(swim_head_guard?0.4f:1.0f)):raw_vert;
+                    const float raw_vert=face_locked?base_eye_vert_cm:std::clamp((base_eye_vert_cm>0.0f?(base_eye_vert_cm*high_eye_w):base_eye_vert_cm)+fp_hair_pose.motion_drop_cm,-6.0f,3.5f);
+                    const float eff_vert=!face_locked&&raw_vert<0.0f?(raw_vert*(swim_head_guard?0.4f:1.0f)):raw_vert;
                     // The -5 cm running composition is below the actual eye when prone.
                     traversal_height=air_view?eff_vert-0.75f*fp_hair_pose.motion_drop_cm:eff_vert;
                     if(std::abs(eff_vert)>0.001f){
                         wuwa_eye::Vec up_dir=gravity.up;
                         if(cache.full_head_rotation&&!custom_look){
-                            const auto face_frame=wuwa_gravity_view::world_frame(full_look.face_frame(input_pose.rotation[1]),gravity);
+                            const auto face_frame=full_look.face_frame();
                             up_dir=wuwa_head_rotation::rotate(face_frame,{0,0,1});
                         }
                         for(size_t i=0;i<3;++i)solver_anchor.eye_candidate[i]+=up_dir[i]*eff_vert;
@@ -1786,10 +1786,10 @@ public:
                     if(raw_vert<0.0f&&swim_head_guard&&swim_surface_floor)
                         solver_anchor.eye_candidate[2]=std::max(solver_anchor.eye_candidate[2],*swim_surface_floor);
                 }
-                if(form_view.mecha){
+                if(!face_locked&&form_view.mecha){
                     for(size_t i=0;i<3;++i)solver_anchor.eye_candidate[i]+=mech_effect.offset[i];
                 }
-                if(std::abs(fp_dyn_result_.dip_z)>0.001f){
+                if(!face_locked&&std::abs(fp_dyn_result_.dip_z)>0.001f){
                     for(size_t i=0;i<3;++i)solver_anchor.eye_candidate[i]+=gravity.up[i]*fp_dyn_result_.dip_z;
                 }
                 active_profile.up=0; // Head reference, not a claimed eye socket; keep existing horizontal clearance.
@@ -1904,6 +1904,13 @@ public:
                     if(input_pose.rotation[0]<min_glide_pitch)input_pose.rotation[0]=min_glide_pitch;
                 }
 #endif
+#ifdef WUWA_SETTINGS_PANEL
+                if(cache.full_head_rotation&&!custom_look&&head_source.model_eye_selected()){
+                    // Use the eye preset in face space, independent of player pitch and stride.
+                    active_profile.forward=wuwa_body_look::model_eye_forward(0.0f,fp_eye_preset,fp_place_fov,fp_place_aspect,
+                        0.0f,1.0f,false,fp_eye_custom,fp_eye_custom_fwd,fp_eye_custom_vert,0.0f,0.0f);
+                }
+#endif
                 last_first_person_pitch=input_pose.rotation[0];
                 last_first_person_forward=active_profile.forward;
             }
@@ -1974,9 +1981,10 @@ public:
                     active_profile.height,active_profile.distance,shoulder_side_sign*active_profile.lateral);
             }
             if(cache.full_head_rotation&&!custom_look){
-                const auto world=wuwa_gravity_view::world_angles(full_rotation,gravity);
+                const auto control=wuwa_gravity_view::local_angles(original.pose,gravity);
+                const auto world=full_look.look(control,last_actor_yaw,previous_position_frame_valid);
                 std::copy(world.begin(),world.end(),cache.solved.rotation);
-                const auto face_frame=wuwa_gravity_view::world_frame(full_look.face_frame(input_pose.rotation[1]),gravity);
+                const auto face_frame=full_look.face_frame();
                 full_camera.place({anchor.pawn,anchor.root,head_source.mesh_identity(),head_source.asset_identity(),selected.generation},
                     cache.solved,solver_anchor.eye_candidate,active_profile.forward,now,&face_frame);
             }else full_camera.reset();
@@ -2182,7 +2190,7 @@ public:
                 if(nominal.masked_live_eye&&visible_geometry.valid){
                     const auto axes=wuwa_self::basis(nominal);
                     auto forward=cache.full_head_rotation&&!custom_look?
-                        wuwa_head_rotation::rotate(wuwa_gravity_view::world_frame(full_look.face_frame(input_pose.rotation[1]),gravity),{1,0,0}):
+                        wuwa_head_rotation::rotate(full_look.face_frame(),{1,0,0}):
                         axes.flat_forward;
                     if(adaptive_view&&ground_weight>0){
                         const float body_share=ground_weight*(1-look_down_weight);
@@ -2738,18 +2746,20 @@ public:
             // Apply the near-eye crown/ear ring clearance across Low, Middle and High eye heights.
             witness.high_eye=witness.mask_output()&&settings.hide_head;
 #if defined(WUWA_ACTION_POSE_TRACE) && defined(WUWA_BODY_MANAGED_FACING)
-            const bool trial_view=wuwa_settings::trial_facing.load()&&wuwa_client::update40()&&witness.first_person_output;
-            const bool trial_allowed=trial_view&&
+            const bool mecha_view=form_view.mecha&&wuwa_client::update40()&&witness.first_person_output;
+            const bool mecha_follow_allowed=mecha_view&&
                cache.first_person_custom&&!cache.stock_fallback&&!cache.interaction_view&&!cache.gravity_rotation&&
                !cache.free_look_active&&guard.allowed&&guard.camera_input_active&&
                input.eligible&&input.foreground()&&!input.panel_open()&&wuwa_settings::store.body_preference().enabled;
-            if(trial_view&&form_view.mecha){
+            if(mecha_view){
                 const auto signal=wuwa_action_signals::observer.read(anchor.pawn,anchor.controller,now);
-                if(trial_allowed){
-                    const auto blocked_motion=wuwa_mecha::focus|wuwa_mecha::passage|wuwa_mecha::stunt|wuwa_mecha::fight;
+                if(mecha_follow_allowed){
+                    // CurMode can stay in a combat form after battle ends. The live battle
+                    // state and skill checks below decide when gameplay owns facing.
+                    const auto blocked_motion=wuwa_mecha::focus|wuwa_mecha::passage|wuwa_mecha::stunt;
                     const auto battle=combat_source.read(anchor,base);
-                    witness.trial_water=(signal.dynamic_flags&wuwa_mecha::water)!=0;
-                    witness.trial_hover=battle.valid&&!battle.active&&signal.status==1&&signal.position==wuwa_action_state::mech_position&&
+                    witness.mecha_water=(signal.dynamic_flags&wuwa_mecha::water)!=0;
+                    witness.mecha_hover=battle.valid&&!battle.active&&signal.status==1&&signal.position==wuwa_action_state::mech_position&&
                         wuwa_action_state::mech_phase(signal.move)==wuwa_mecha::Phase::hover&&
                         !signal.skill&&!signal.state_skill&&!(signal.dynamic_flags&blocked_motion);
                 }
@@ -2757,14 +2767,14 @@ public:
                     const auto& prev=hover_trace_[(hover_count_+hover_trace_.size()-1)%hover_trace_.size()];
                     auto axis=[](float v){return (v>0.0001f)-(v< -0.0001f);};
                     if(!hover_count_||signal.move!=prev.move||signal.position!=prev.position||signal.direction!=prev.direction||
-                       signal.dynamic_flags!=prev.flags||witness.trial_hover!=prev.admitted||
+                       signal.dynamic_flags!=prev.flags||witness.mecha_hover!=prev.admitted||
                        axis(signal.forward)!=axis(prev.forward)||axis(signal.right)!=axis(prev.right)||
                        std::abs(std::remainder(last_actor_yaw-prev.actor,360.f))>45.f){
                         hover_trace_[hover_count_++%hover_trace_.size()]={now,signal.position,signal.move,signal.direction,
-                            signal.dynamic_flags,signal.forward,signal.right,gravity.up[2],last_actor_yaw,last_control_yaw,witness.trial_hover};
+                            signal.dynamic_flags,signal.forward,signal.right,gravity.up[2],last_actor_yaw,last_control_yaw,witness.mecha_hover};
                     }
                 }
-            }else if(trial_allowed)witness.trial_move=!transformed&&out_of_combat;
+            }
 #endif
 #endif
             std::copy_n(changed.pose.location,3,witness.eye.begin());std::copy_n(changed.pose.rotation,3,witness.rotation.begin());

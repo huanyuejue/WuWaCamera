@@ -10,7 +10,7 @@ First person · Over the shoulder · Immersive UI
 
 </div>
 
-**New 1.3.4 source** · [Code](source) · [Build and version mapping](BUILD.md) · [GPL-3.0-only](LICENSE)
+**New 1.3.5 source** · [Code](source) · [Build and version mapping](BUILD.md) · [GPL-3.0-only](LICENSE)
 
 Built for Wuthering Waves 4.0. Switch between first-person and over-the-shoulder views in the mech. The mech keeps its own shoulder camera position.
 

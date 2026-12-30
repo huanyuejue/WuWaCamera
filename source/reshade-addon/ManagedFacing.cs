@@ -197,20 +197,18 @@ namespace WuWaCamera {
                 if((word&262144)!=0)RememberFacingOffsetOwner(input,actor,movement,state,pawn);
                 UpdateBackwardStop(input,movement,state,allowed&&(word&65536)!=0,forward,right);
                 bool originalFollow = allowed && (word & 65536) != 0;
-                bool trial = (word & 524288) != 0 && (hover || (originalFollow && facing && hasMoveInput &&
-                    (moveState == ECharMoveState.Walk || moveState == ECharMoveState.Run)));
-                if (!originalFollow && !trial) return;
+                bool hoverFollow = hover && (word & 524288) != 0;
+                if (!originalFollow && !hoverFollow) return;
                 float yaw = (word & 65535) * 0.01f - 180.0f;
-                if (trial && stopping) yaw = reverseYaw;
-                else if (trial) {
-                    float projected;
-                    try { trial = TryCameraYaw(input, out projected); }
-                    catch (TargetInvocationException) { trial = false; projected = 0; }
-                    catch (MissingMemberException) { projectionUnavailable = true; trial = false; projected = 0; }
-                    if (trial) yaw = projected;
-                    else {
+                if (hoverFollow && stopping) yaw = reverseYaw;
+                else if (hoverFollow) {
+                    bool projected;
+                    try { projected = TryCameraYaw(input, out yaw); }
+                    catch (TargetInvocationException) { projected = false; }
+                    catch (MissingMemberException) { projectionUnavailable = true; projected = false; }
+                    if (!projected) {
                         observe(pawn, 3202, 0);
-                        if (!originalFollow) return;
+                        return;
                     }
                 }
                 setter.Invoke(actor, new object[] { 0.0f, yaw, 0.0f });
@@ -219,15 +217,15 @@ namespace WuWaCamera {
                 int kind = Convert.ToInt32(Read(actor, "NewestInputFacingType"));
                 if (float.IsNaN(actual) || float.IsInfinity(actual) || Math.Abs(Math.IEEERemainder(actual - yaw, 360.0)) > 0.02 || kind != 1)
                     throw new InvalidOperationException("Facing readback mismatch");
-                if (trial && hover && (stopping || forward < -0.0001f)) {
+                if (hoverFollow && (stopping || forward < -0.0001f)) {
                     reverseInput = input;
                     reversePawn = pawn;
                     reverseTick = now;
                     reverseYaw = actual;
                     released = stopping;
                 }
-                if (trial) observe(pawn, stopping ? 3203 : hover ? 3201 : 3200, 0);
-                if (trial && hover && (word & 1048576) != 0) observe(pawn, 3204, 0);
+                if (hoverFollow) observe(pawn, stopping ? 3203 : 3201, 0);
+                if (hoverFollow && (word & 1048576) != 0) observe(pawn, 3204, 0);
                 observe(pawn, 1, 0);
             } catch (IOException) {
                 enabled = false;ReleaseBackwardStop();
