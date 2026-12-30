@@ -6,7 +6,7 @@
 
 第一人称 · 越肩镜头 · 沉浸式 UI
 
-[**下载 WuWaCamera 1.3.4 安装包**](https://github.com/jingtiangangyi-ship-it/WuWaCamera/releases/download/v1.3.4/WuWaCamera-1.3.4-Universal.zip) · [安装说明](docs/INSTALL.md) · [兼容与常见问题](docs/FAQ.md) · [English](README.en.md)
+[**下载 WuWaCamera 1.3.5 安装包**](https://github.com/jingtiangangyi-ship-it/WuWaCamera/releases/download/v1.3.5/WuWaCamera-1.3.5-Universal.zip) · [安装说明](docs/INSTALL.md) · [兼容与常见问题](docs/FAQ.md) · [English](README.en.md)
 
 </div>
 
@@ -50,7 +50,7 @@ WuWaCamera 是为《鸣潮》制作的 ReShade 相机附加组件。用第一人
 
 需要 **Windows x64、游戏 DirectX 12 模式，以及支持完整附加组件的 ReShade**。
 
-1. [下载三端通用包](https://github.com/jingtiangangyi-ship-it/WuWaCamera/releases/download/v1.3.4/WuWaCamera-1.3.4-Universal.zip)，官服、B 服和国际服使用同一份文件。
+1. [下载三端通用包](https://github.com/jingtiangangyi-ship-it/WuWaCamera/releases/download/v1.3.5/WuWaCamera-1.3.5-Universal.zip)，官服、B 服和国际服使用同一份文件。
 2. 正常退出游戏，将同一安装包中的两个文件放进游戏 `Client/Binaries/Win64` 目录。
 3. 启动游戏，确认 ReShade 已启用 WuWaCamera，等待初始化完成。
 4. 默认按 `Z` 切换视角，按 `F11` 打开设置。已安装用户沿用自己的键位。
@@ -61,12 +61,12 @@ WuWaCamera 是为《鸣潮》制作的 ReShade 相机附加组件。用第一人
 
 | 项目 | 当前记录 |
 | --- | --- |
-| 最新下载 | V1.3.4 · `v1.3.4` |
+| 最新下载 | V1.3.5 · `v1.3.5` |
 | 对应游戏版本 | 鸣潮 4.0 |
 | 包的目标渠道 | 官服、B 服、国际服共用 Universal 包 |
-| 版本识别 | F11 显示 V1.3.4，运行日志标有 1.3.4-4.0-universal |
+| 版本识别 | F11 显示 V1.3.5，运行日志标有 1.3.5-4.0-universal |
 
-1.3.4 改进第一人称皮肤适配，修复男漂泊者部分皮肤的头发遮挡。详见[更新记录](CHANGELOG.md)。
+1.3.5 新增手柄面板操作和 HUD 快捷键，改进机甲后退与镜头跟随。感谢 [@huanyuejue](https://github.com/huanyuejue) 贡献 [PR #4](https://github.com/jingtiangangyi-ship-it/WuWaCamera/pull/4)。详见[更新记录](CHANGELOG.md)。
 
 ## 反馈与交流
 

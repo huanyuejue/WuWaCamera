@@ -6,7 +6,7 @@
 
 First person · Over the shoulder · Immersive UI
 
-[**Download WuWaCamera 1.3.4**](https://github.com/jingtiangangyi-ship-it/WuWaCamera/releases/download/v1.3.4/WuWaCamera-1.3.4-Universal.zip) · [简体中文](README.md) · [Installation (中文)](docs/INSTALL.md) · [FAQ (中文)](docs/FAQ.md)
+[**Download WuWaCamera 1.3.5**](https://github.com/jingtiangangyi-ship-it/WuWaCamera/releases/download/v1.3.5/WuWaCamera-1.3.5-Universal.zip) · [简体中文](README.md) · [Installation (中文)](docs/INSTALL.md) · [FAQ (中文)](docs/FAQ.md)
 
 </div>
 
@@ -47,7 +47,7 @@ WuWaCamera is a ReShade camera add-on for Wuthering Waves. Explore in first pers
 
 Requires **Windows x64**, **DirectX 12**, and **ReShade with full add-on support**.
 
-1. [Download the Universal package](https://github.com/jingtiangangyi-ship-it/WuWaCamera/releases/download/v1.3.4/WuWaCamera-1.3.4-Universal.zip). CN, Bilibili and Global clients use the same ZIP.
+1. [Download the Universal package](https://github.com/jingtiangangyi-ship-it/WuWaCamera/releases/download/v1.3.5/WuWaCamera-1.3.5-Universal.zip). CN, Bilibili and Global clients use the same ZIP.
 2. Close the game and place both package files in the game's `Client/Binaries/Win64` directory.
 3. Launch the game, check that ReShade has enabled WuWaCamera, and allow initialization to finish.
 4. Default shortcuts: `Z` to cycle views, `F11` for settings. Existing custom bindings are preserved.
@@ -56,9 +56,9 @@ See the [installation guide](docs/INSTALL.md) for upgrades and removal.
 
 ## Version status
 
-- Latest download: **V1.3.4 / `v1.3.4`**, targeting Wuthering Waves 4.0.
-- One Universal package supports CN, Bilibili and Global. The F11 panel shows V1.3.4.
-- Improves first-person support for custom skins and fixes hair clipping on a male Rover skin.
+- Latest download: **V1.3.5 / `v1.3.5`**, targeting Wuthering Waves 4.0.
+- One Universal package supports CN, Bilibili and Global. The F11 panel shows V1.3.5.
+- Adds gamepad panel controls and HUD shortcuts, and improves camera follow and reverse movement in mecha form. Thanks to [@huanyuejue](https://github.com/huanyuejue) for [PR #4](https://github.com/jingtiangangyi-ship-it/WuWaCamera/pull/4).
 
 ## Feedback
 

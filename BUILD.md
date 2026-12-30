@@ -6,6 +6,7 @@
 
 | Distribution | Internal build | SHA-256 of WuWaCamera.addon64 |
 |---|---|---|
+| Universal 1.3.5 | `1.3.5-4.0-universal` | `9ac89e16198228221cdc64817da3116e6b8c8c93f122816c2f54ad7dedd5eaeb` |
 | Universal 1.3.4 | `1.3.4-4.0-universal` | `f9f44abf775ea57fe864e56936bf959b2beb77602cdd4253a38a6eb9eb62000a` |
 | Universal 1.3.2 | `1.3.2-4.0-universal` | `0d2edaeba02488c67578ef1069c1507dd2bffd435e684cf7e52f4f2372ac14d4` |
 | Universal 1.3 | `1.3-4.0-universal` | `b3d457b553962253da224b3d8cf98ce601ca54ce78193f21b393a15709951a9b` |
@@ -14,7 +15,7 @@
 | GitHub 1.1 · tag `v1.1-r84` | `1.0.3.84-interaction-universal` | `e9e40b963ae2de468e3e60f3334e2173ab34fb6185e9b96c4fe894a770f9a4f4` |
 | Previous GameBanana 1.1 · historical only | `1.0.3.19-fp-sensory-v5-clean-universal` | `4d6c837b001f351f7b4e5748eb1fae02e45fc925c1c6cef4bed9b4d99cc89322` |
 
-安装包 `WuWaCamera-1.3.4-Universal.zip` 的 SHA-256 为 `44713ce690169ffce3eeea22f9e74ecbc7ee8b4157dbf7fe740610360a674788`。重编会产生新的模块 ID 和文件哈希。缓存目录由组件的 SHA-256 前缀决定，加载时仍核对完整哈希。
+安装包 `WuWaCamera-1.3.5-Universal.zip` 的 SHA-256 为 `a89dfab39ec9f650bef1a00b789b6c13f567e356e3ee2d34742a18587f0eff84`。重编会产生新的模块 ID 和文件哈希。缓存目录由组件的 SHA-256 前缀决定，加载时仍核对完整哈希。
 
 ## Build on Windows x64
 
