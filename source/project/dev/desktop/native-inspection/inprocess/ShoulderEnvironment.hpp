@@ -66,8 +66,8 @@ class Controller {
     static constexpr float kSideProbeCm = 220.0f;
     static constexpr float kUpProbeCm = 380.0f;
     static constexpr float kProbeRadiusCm = 12.0f;
-    static constexpr float kSwapHoldMs = 180.0f;
-    static constexpr float kReturnHoldMs = 550.0f;
+    static constexpr uint64_t kSwapHoldMs = 300;
+    static constexpr uint64_t kReturnHoldMs = 900;
     static constexpr float kManualGraceMs = 2000.0f;
     static constexpr float kEncloseEnterMs = 250.0f;
     static constexpr float kEncloseExitMs = 450.0f;
@@ -82,7 +82,8 @@ class Controller {
     float right_dist_{kSideProbeCm}, left_dist_{kSideProbeCm}, up_dist_{kUpProbeCm};
 
     bool wall_swapped_{};
-    float swap_hold_ms_{}, return_hold_ms_{};
+    uint64_t swap_since_{}, return_since_{}, last_valid_probe_{};
+    bool manual_arc_{true};
 
     bool enclosed_{};
     float enclose_hold_ms_{}, open_hold_ms_{};
@@ -127,7 +128,8 @@ public:
         right_dist_ = left_dist_ = kSideProbeCm;
         up_dist_ = kUpProbeCm;
         wall_swapped_ = false;
-        swap_hold_ms_ = return_hold_ms_ = 0.0f;
+        swap_since_ = return_since_ = last_valid_probe_ = 0;
+        manual_arc_ = true;
         enclosed_ = false;
         enclose_hold_ms_ = open_hold_ms_ = 0.0f;
         last_prefer_right_ = prefer_right;
@@ -141,6 +143,7 @@ public:
     bool effective_right(bool prefer_right) const {
         return wall_swapped_ ? !prefer_right : prefer_right;
     }
+    bool manual_arc() const { return manual_arc_; }
     float side_velocity() const { return side_spring_.velocity; }
 
     Output update(const Input& in, wuwa_collision::Query query, void* context) {
@@ -168,16 +171,21 @@ public:
         // Detect manual shoulder / quick-adjust changes and yield immediately.
         if (in.prefer_right != last_prefer_right_ || in.centered != last_centered_ ||
             in.lateral_setting != last_lateral_setting_) {
+            if (in.prefer_right != last_prefer_right_ || in.centered != last_centered_)
+                manual_arc_ = true;
             last_prefer_right_ = in.prefer_right;
             last_centered_ = in.centered;
             last_lateral_setting_ = in.lateral_setting;
             wall_swapped_ = false;
-            swap_hold_ms_ = return_hold_ms_ = 0.0f;
+            swap_since_ = return_since_ = 0;
             manual_grace_until_ = in.now + static_cast<uint64_t>(kManualGraceMs);
         }
 
         // Throttled environment probes (~10 Hz, 3 sphere traces: +Right, -Right, +Up).
-        if (!continuous || in.now < last_probe_tick_ || (in.now - last_probe_tick_) >= kProbeIntervalMs) {
+        const bool sampled = !continuous || in.now - last_probe_tick_ >= kProbeIntervalMs;
+        if (sampled) {
+            if (in.now - last_probe_tick_ > 2 * kProbeIntervalMs)
+                swap_since_ = return_since_ = 0;
             const float yaw = in.yaw_deg * 0.01745329252f;
             const Vec local_right{-std::sin(yaw), std::cos(yaw), 0.0f};
             const auto q = gravity_quat(in.up);
@@ -193,51 +201,44 @@ public:
             probe_valid_ = ok_r && ok_l;
             sky_clear_ = ok_u && u >= kUpProbeCm;
             if (probe_valid_) {
+                last_valid_probe_ = in.now;
                 right_dist_ = r;
                 left_dist_ = l;
                 up_dist_ = ok_u ? u : kUpProbeCm;
             }
         }
 
-        // 1. Smart Wall-Aware Shoulder Swap
-        const bool swap_allowed = probe_valid_ && !in.suppress_swap && !in.centered &&
-                                  in.lateral_cm >= 8.0f && in.now >= manual_grace_until_;
-        if (!swap_allowed) {
-            wall_swapped_ = false;
-            swap_hold_ms_ = return_hold_ms_ = 0.0f;
-        } else {
-            // An unobstructed ray ends at kSideProbeCm even at maximum zoom.
+        // Count only confirmed probe intervals. A doorway or one missed trace
+        // must not reverse an automatic crossing already under way.
+        const bool swap_allowed = !in.suppress_swap && !in.centered && in.now >= manual_grace_until_ &&
+                                  in.lateral_cm >= (wall_swapped_ ? 5.0f : 8.0f);
+        if (!swap_allowed || !probe_valid_) {
+            swap_since_ = return_since_ = 0;
+            if (!swap_allowed || in.now - last_valid_probe_ >= 3 * kProbeIntervalMs)
+                wall_swapped_ = false;
+        } else if (sampled) {
             const float need_clear = std::clamp(in.lateral_cm + 20.0f, 50.0f, kSideProbeCm / 1.5f);
             const float pref_clear = in.prefer_right ? right_dist_ : left_dist_;
             const float opp_clear = in.prefer_right ? left_dist_ : right_dist_;
-            if (!wall_swapped_) {
-                if (pref_clear < need_clear * 0.85f && opp_clear > need_clear * 1.45f) {
-                    swap_hold_ms_ += dt_ms;
-                    if (swap_hold_ms_ >= kSwapHoldMs) {
-                        wall_swapped_ = true;
-                        return_hold_ms_ = 0.0f;
-                    }
-                } else {
-                    swap_hold_ms_ = 0.0f;
-                }
-            } else {
-                const bool pref_open = pref_clear > need_clear * 1.45f;
-                const bool opp_tighter = opp_clear < need_clear * 0.80f && pref_clear > opp_clear + 20.0f;
-                if (pref_open || opp_tighter) {
-                    return_hold_ms_ += dt_ms;
-                    const float needed_ms = opp_tighter ? kSwapHoldMs : kReturnHoldMs;
-                    if (return_hold_ms_ >= needed_ms) {
-                        wall_swapped_ = false;
-                        swap_hold_ms_ = 0.0f;
-                    }
-                } else {
-                    return_hold_ms_ = 0.0f;
-                }
+            const float current = wall_swapped_ ? opp_clear : pref_clear;
+            const float other = wall_swapped_ ? pref_clear : opp_clear;
+            const bool blocked = current < need_clear * 0.85f && other > need_clear * 1.45f;
+            if (!blocked) swap_since_ = 0;
+            else if (!swap_since_) swap_since_ = in.now;
+
+            const bool open = wall_swapped_ && pref_clear > need_clear * 1.45f;
+            if (!open) return_since_ = 0;
+            else if (!return_since_) return_since_ = in.now;
+
+            if ((swap_since_ && in.now - swap_since_ >= kSwapHoldMs) ||
+                (return_since_ && in.now - return_since_ >= kReturnHoldMs)) {
+                wall_swapped_ = !wall_swapped_;
+                manual_arc_ = false;
+                swap_since_ = return_since_ = 0;
             }
         }
-
         const float target_sign = in.centered ? 0.0f : ((in.prefer_right != wall_swapped_) ? 1.0f : -1.0f);
-        const float side_sign = std::clamp(side_spring_.step(target_sign, dt, 0.22f), -1.0f, 1.0f);
+        const float side_sign = std::clamp(side_spring_.step(target_sign, dt, manual_arc_ ? 0.22f : 0.32f), -1.0f, 1.0f);
 
         // 2. Indoor / Narrow-Space Adaptive Distance Tighten
         const bool has_ceiling = up_dist_ < 360.0f;
@@ -323,6 +324,10 @@ public:
         generation_ = generation;
         last_tick_ = now;
         spring_.reset(current_sign);
+    }
+    static SideArcOutput wall_offsets(float side_sign, float lateral_cm) {
+        const float crossing = std::max(0.0f, 1.0f - side_sign * side_sign);
+        return {side_sign, std::min(6.0f, lateral_cm * 0.2f) * crossing, 0.0f, 0.0f};
     }
     static SideArcOutput arc_offsets(float side_sign, float target_sign, float velocity, float lateral_cm, float focus_distance_cm = 240.0f) {
         const float abs_s = std::clamp(std::abs(side_sign), 0.0f, 1.0f);

@@ -15,18 +15,6 @@
 #include "ShoulderViewPolicy.hpp"
 
 namespace wuwa_settings {
-inline constexpr int gamepad_panel_default_buttons=XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_THUMB;
-inline constexpr int gamepad_cycle_default_buttons=XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_LEFT_THUMB;
-inline constexpr int hud_reveal_pad_default_buttons=XINPUT_GAMEPAD_RIGHT_THUMB;
-inline constexpr int hud_hide_pad_default_buttons=XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_B;
-inline constexpr int gamepad_binding_allowed=XINPUT_GAMEPAD_DPAD_UP|XINPUT_GAMEPAD_DPAD_DOWN|XINPUT_GAMEPAD_DPAD_LEFT|XINPUT_GAMEPAD_DPAD_RIGHT|
-    XINPUT_GAMEPAD_BACK|XINPUT_GAMEPAD_LEFT_THUMB|XINPUT_GAMEPAD_RIGHT_THUMB|XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_SHOULDER|
-    XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_B|XINPUT_GAMEPAD_X|XINPUT_GAMEPAD_Y;
-inline bool valid_gamepad_binding(int mask){
-    if(!mask||(mask&~gamepad_binding_allowed)!=0)return false;
-    int count=0;for(int value=mask;value;value&=value-1)++count;
-    return count>=1&&count<=2;
-}
 // near_clip_tenths is retained for configuration compatibility only: the panel no longer
 // exposes it, so a saved value keeps applying without ever being rewritten by the UI.
 struct Values {
@@ -96,50 +84,9 @@ struct Values {
     int mecha_intensity{100};
     bool editing_mecha{}; // Snapshot context, never persisted as an option.
     bool hud_shortcuts{};
-    bool hud_intercept_shortcut_input{};
     int hud_reveal_key{VK_MENU},hud_reveal_modifiers{};
     int hud_hide_key{VK_OEM_3},hud_hide_modifiers{};
-    int gamepad_cycle_buttons{gamepad_cycle_default_buttons};
-    int gamepad_panel_buttons{gamepad_panel_default_buttons};
-    int hud_reveal_pad_buttons{hud_reveal_pad_default_buttons};
-    int hud_hide_pad_buttons{hud_hide_pad_default_buttons};
 };
-inline int gamepad_binding_at(const Values& v,int target){
-    if(target==1)return v.gamepad_panel_buttons;
-    if(target==2)return v.hud_reveal_pad_buttons;
-    if(target==3)return v.hud_hide_pad_buttons;
-    return v.gamepad_cycle_buttons;
-}
-inline bool assign_gamepad_binding_at(Values& v,int target,int mask){
-    if(target<0||target>3||!valid_gamepad_binding(mask))return false;
-    for(int i=0;i<4;++i){
-        if(i==target)continue;
-        if(i>=2&&!v.hud_shortcuts)continue;
-        if(gamepad_binding_at(v,i)==mask)return false;
-    }
-    if(target==1)v.gamepad_panel_buttons=mask;
-    else if(target==2)v.hud_reveal_pad_buttons=mask;
-    else if(target==3)v.hud_hide_pad_buttons=mask;
-    else v.gamepad_cycle_buttons=mask;
-    return true;
-}
-inline std::wstring describe_gamepad_binding(int mask){
-    struct Part{int bit;const wchar_t* name;};
-    constexpr Part parts[]{
-        {XINPUT_GAMEPAD_LEFT_SHOULDER,L"LB"},{XINPUT_GAMEPAD_RIGHT_SHOULDER,L"RB"},
-        {XINPUT_GAMEPAD_LEFT_THUMB,L"L3"},{XINPUT_GAMEPAD_RIGHT_THUMB,L"R3"},
-        {XINPUT_GAMEPAD_A,L"A"},{XINPUT_GAMEPAD_B,L"B"},{XINPUT_GAMEPAD_X,L"X"},{XINPUT_GAMEPAD_Y,L"Y"},
-        {XINPUT_GAMEPAD_BACK,L"Back"},{XINPUT_GAMEPAD_DPAD_UP,L"↑"},{XINPUT_GAMEPAD_DPAD_DOWN,L"↓"},
-        {XINPUT_GAMEPAD_DPAD_LEFT,L"←"},{XINPUT_GAMEPAD_DPAD_RIGHT,L"→"},{XINPUT_GAMEPAD_START,L"Start"},
-    };
-    std::wstring text;
-    for(const auto& part:parts){
-        if((mask&part.bit)==0)continue;
-        if(!text.empty())text+=L" + ";
-        text+=part.name;
-    }
-    return text.empty()?L"—":text;
-}
 // I keep the default Alt binding valid while allowing the usual key and modifier combinations.
 inline bool valid_hud_binding(wuwa_keys::Binding value){
     return (value.key==VK_MENU&&value.modifiers==0)||wuwa_keys::valid_cycle_binding(value);
@@ -167,7 +114,6 @@ inline bool assign_keyboard_binding_at(Values& v,int target,wuwa_keys::Binding b
 inline bool hud_shortcuts_conflict(const Values& v){
     for(int i=0;i<4;++i)for(int j=i+1;j<4;++j){
         if(wuwa_keys::same(keyboard_binding_at(v,i),keyboard_binding_at(v,j)))return true;
-        if(gamepad_binding_at(v,i)==gamepad_binding_at(v,j))return true;
     }
     return false;
 }
@@ -190,9 +136,10 @@ inline constexpr int hud_flag_idle_cinema_hide = 1 << 27;
 inline constexpr int hud_flag_temporary_reveal = 1 << 28;
 inline constexpr int hud_flag_hide_all_fade = 1 << 29;
 // I let the input poller override the visible HUD presentation without touching stored settings.
-inline std::atomic<bool> hud_temp_reveal_active{};
+inline std::atomic<uint64_t> hud_reveal_until{};
+// Fresh, physically idle samples from the window thread. Zero means unknown or active.
+inline std::atomic<uint64_t> movement_idle_tick{},pad_idle_tick{};
 inline std::atomic<bool> hud_hide_all_active{};
-inline std::atomic<bool> trial_facing{false};
 inline std::atomic<bool> idle_cinema_hide_hud{false};
 inline std::atomic<bool> external_cinema_hide_hud{false};
 inline std::atomic<float> idle_cinema_letterbox{0.0f};
@@ -226,7 +173,8 @@ inline std::atomic<bool> dot_eligible{};
 inline std::atomic<int> follow_drift_degrees{};
 // Set by the panel's recenter button; the pipeline consumes it on the next solved frame.
 inline std::atomic<int> recenter_requests{};
-// I let ManagedViewGuard set this on the configured cycle chord's rising edge and consume it on the next scene frame.
+// The window timer classifies shared chords. ManagedViewGuard validates short taps before cycling.
+inline std::atomic<uint64_t> gamepad_tap_time{};
 inline std::atomic<int> gamepad_cycle_requests{};
 inline std::atomic<bool> gamepad_cycle_allowed{};
 // I publish standalone panel visibility so the managed input filter also applies while both camera modules are off.
@@ -278,10 +226,6 @@ inline Values bounded(Values v) {
     if(!valid_hud_binding({static_cast<uint32_t>(v.hud_hide_key),static_cast<uint32_t>(v.hud_hide_modifiers)})){
         v.hud_hide_key=VK_OEM_3;v.hud_hide_modifiers=0;
     }
-    if(!valid_gamepad_binding(v.gamepad_cycle_buttons))v.gamepad_cycle_buttons=gamepad_cycle_default_buttons;
-    if(!valid_gamepad_binding(v.gamepad_panel_buttons))v.gamepad_panel_buttons=gamepad_panel_default_buttons;
-    if(!valid_gamepad_binding(v.hud_reveal_pad_buttons))v.hud_reveal_pad_buttons=hud_reveal_pad_default_buttons;
-    if(!valid_gamepad_binding(v.hud_hide_pad_buttons))v.hud_hide_pad_buttons=hud_hide_pad_default_buttons;
     v.shoulder_lateral_cm=std::clamp(v.shoulder_lateral_cm,0,60);
     v.soaring_intensity=std::clamp(v.soaring_intensity,0,150);
     v.mecha_intensity=std::clamp(v.mecha_intensity,0,150);
@@ -348,7 +292,7 @@ public:
     }
     Values active() const {std::scoped_lock lock(mutex_);return effective(selected());}
     int hud_flags() const {
-        const bool reveal=hud_temp_reveal_active.load(std::memory_order_relaxed);
+        const bool reveal=GetTickCount64()<hud_reveal_until.load(std::memory_order_relaxed);
         const bool hide_all=hud_hide_all_active.load(std::memory_order_relaxed);
         const bool hide_all_fade=hide_all&&!reveal;
         const bool cinema=idle_cinema_hide_hud.load(std::memory_order_relaxed)||
@@ -374,7 +318,7 @@ public:
         values_=v;
         hud_flags_.store(wuwa_settings::hud_flags(values_),std::memory_order_relaxed);
         if(!values_.hud_shortcuts||!values_.immersive_hud){
-            hud_temp_reveal_active.store(false,std::memory_order_relaxed);
+            hud_reveal_until=0;
             hud_hide_all_active.store(false,std::memory_order_relaxed);
         }
     }
@@ -434,21 +378,15 @@ public:
             if(!values_.fov)values_.fov=100;
         }
         if(defaults_version<2&&values_.near_clip_tenths==1)values_.near_clip_tenths=20;
-        values_.hud_shortcuts=read(L"HudShortcuts",0)==1;
-        // I keep the HUD shortcut layer off for profiles that predate its default-off configuration.
-        if(defaults_version<3)values_.hud_shortcuts=false;
-        values_.hud_intercept_shortcut_input=read(L"HudInterceptShortcutInput",read(L"HudInterceptGamepad",0))==1;
+        values_.hud_shortcuts=read(L"HudShortcuts",0)==1||
+            (defaults_version==3&&read(L"HudTouchSwipe",0)==1);
         values_.hud_reveal_key=read(L"HudRevealKey",VK_MENU);
         values_.hud_reveal_modifiers=read(L"HudRevealModifiers",0,0,7);
         values_.hud_hide_key=read(L"HudHideKey",VK_OEM_3);
         values_.hud_hide_modifiers=read(L"HudHideModifiers",0,0,7);
-        values_.gamepad_cycle_buttons=read(L"GamepadCycleButtons",gamepad_cycle_default_buttons,0,0xffff);
-        values_.gamepad_panel_buttons=read(L"GamepadPanelButtons",gamepad_panel_default_buttons,0,0xffff);
-        values_.hud_reveal_pad_buttons=read(L"HudRevealPadButtons",hud_reveal_pad_default_buttons,0,0xffff);
-        values_.hud_hide_pad_buttons=read(L"HudHidePadButtons",hud_hide_pad_default_buttons,0,0xffff);
         values_=bounded(values_);
         if(!values_.hud_shortcuts||!values_.immersive_hud){
-            hud_temp_reveal_active.store(false,std::memory_order_relaxed);
+            hud_reveal_until=0;
             hud_hide_all_active.store(false,std::memory_order_relaxed);
         }
         if(previous_body!=effective(values_).body_follow_camera||previous_mode!=values_.body_follow_mode)++body_revision_;
@@ -533,16 +471,11 @@ public:
             WritePrivateProfileStringW(L"FirstPerson",L"EnableFirstPerson",values_.enable_first_person?L"1":L"0",path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"EnableShoulder",values_.enable_shoulder?L"1":L"0",path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"HudShortcuts",values_.hud_shortcuts?L"1":L"0",path_.c_str()) &&
-            WritePrivateProfileStringW(L"FirstPerson",L"HudInterceptShortcutInput",values_.hud_intercept_shortcut_input?L"1":L"0",path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"HudRevealKey",std::to_wstring(values_.hud_reveal_key).c_str(),path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"HudRevealModifiers",std::to_wstring(values_.hud_reveal_modifiers).c_str(),path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"HudHideKey",std::to_wstring(values_.hud_hide_key).c_str(),path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"HudHideModifiers",std::to_wstring(values_.hud_hide_modifiers).c_str(),path_.c_str()) &&
-            WritePrivateProfileStringW(L"FirstPerson",L"GamepadCycleButtons",std::to_wstring(values_.gamepad_cycle_buttons).c_str(),path_.c_str()) &&
-            WritePrivateProfileStringW(L"FirstPerson",L"GamepadPanelButtons",std::to_wstring(values_.gamepad_panel_buttons).c_str(),path_.c_str()) &&
-            WritePrivateProfileStringW(L"FirstPerson",L"HudRevealPadButtons",std::to_wstring(values_.hud_reveal_pad_buttons).c_str(),path_.c_str()) &&
-            WritePrivateProfileStringW(L"FirstPerson",L"HudHidePadButtons",std::to_wstring(values_.hud_hide_pad_buttons).c_str(),path_.c_str()) &&
-            WritePrivateProfileStringW(L"FirstPerson",L"DefaultsVersion",L"3",path_.c_str());
+            WritePrivateProfileStringW(L"FirstPerson",L"DefaultsVersion",L"4",path_.c_str());
     }
 };
 inline Store store;

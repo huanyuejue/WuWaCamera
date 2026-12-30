@@ -15,11 +15,9 @@ class Panel {
     bool dirty_{},recording_{},invalid_binding_{},languages_open_{};
     static constexpr std::array<const wchar_t*,6> languages{L"简体中文",L"English",L"日本語",L"한국어",L"Русский",L"繁體中文"};
     int recording_target_{};
-    int recording_pad_target_{-1};
-    WORD recording_pad_buttons_{};
     int hud_map_focus_{0};
     std::array<bool,256> captured_keys_{};
-    int drag_{-1};
+    int drag_{-1},drag_x_{};
     bool moving_{},positioned_{},sensory_open_{},eye_advanced_open_{};
     POINT move_grab_{},owner_offset_{};
     uint64_t last_visual_{};
@@ -31,19 +29,18 @@ class Panel {
         none,LanguageButton,Language0,Language1,Language2,Language3,Language4,Language5,
         HudEnabled,HudAlways,HudOutCombat,HudDelayMinus,HudDelayPlus,
         HudScopeNone,HudScopePartial,HudScopeAll,HudScopeCustom,HudMapButton,HudScale,HudShortcuts,
-        HudRevealPadRecord,HudRevealPadDefault,HudHidePadRecord,HudHidePadDefault,HudInterceptGamepad,
         CombatOff,CombatFirstPersonShoulder,CombatFirstPersonOriginal,CombatAllOriginal,
         GamepadCycle,Soaring,SoaringIntensity,Motorcycle,MotorcycleIntensity,
         Mecha,MechaIntensity,Diagnostics,
         FirstPersonEnabled,FirstPersonSensory,DofEnabled,DofStrength,Headbob,ListenerAtEye,Panini,PaniniStrength,
         DotCrosshair,HideHead,HideHair,EyeLow,EyeMiddle,EyeHigh,EyeAdvanced,
-        EyeForward,EyeVertical,TrialFacing,BodyOff,BodyLimits,BodyFollow,
+        EyeForward,EyeVertical,BodyOff,BodyLimits,BodyFollow,
         Fov,Shake,IdleTurnSpeed,ViewStable,ViewFollow,ViewFull,
         ActionCompensation,AttackCompensation,FollowStability,FaceMotion,
         ShoulderEnabled,ShoulderLeft,ShoulderCenter,ShoulderRight,
         ShoulderDistance,ShoulderHeight,ShoulderPosition,ShoulderFov,ShoulderFovDefault,
         ShoulderActionCamera,ShoulderQuickAdjust,ShoulderIdleCinema,ShoulderIdleMinus,ShoulderIdlePlus,
-        CycleDefault,SettingsDefault,CyclePadRecord,CyclePadDefault,SettingsPadRecord,SettingsPadDefault,ResetPage
+        CycleDefault,SettingsDefault,ResetPage
     };
     struct FocusTarget { FocusId id; RECT rect; POINT hit; int drag; };
     FocusId focus_id_{FocusId::none};
@@ -72,18 +69,15 @@ class Panel {
         int mode,items,scale,combat;
         int motion,soar_row,soar_sub,motor_row,motor_sub,mecha_row,mecha_sub,motion_bottom;
         int diag,page_bottom;
-        int shortcut,reveal_row,reveal_pad_row,hide_row,hide_pad_row,intercept_row,shortcut_hint;
+        int shortcut,reveal_row,hide_row,shortcut_hint;
     };
     static HudLayout hud_layout(const Values& v){
         const int mode=v.hud_auto_hide?342:298;
         const int scale=mode+(v.hud_hide_mode==3?112:88);
         const int shortcut=scale+52;
         const int reveal_row=shortcut+32;
-        const int reveal_pad_row=reveal_row+40;
-        const int hide_row=reveal_pad_row+40;
-        const int hide_pad_row=hide_row+40;
-        const int intercept_row=hide_pad_row+40;
-        const int shortcut_hint=intercept_row+36;
+        const int hide_row=reveal_row+40;
+        const int shortcut_hint=hide_row+40;
         const int shortcut_bottom=v.hud_shortcuts?shortcut_hint+22:shortcut+26;
         const int combat=shortcut_bottom+16;
         const int motion=combat+150;
@@ -96,7 +90,7 @@ class Panel {
         const int motion_bottom=v.mecha_camera?(mecha_sub+56):(mecha_row+34);
         const int diag=motion_bottom+10;
         const int page_bottom=diag+64+188;
-        return {mode,mode+52,scale,combat,motion,soar_row,soar_sub,motor_row,motor_sub,mecha_row,mecha_sub,motion_bottom,diag,page_bottom,shortcut,reveal_row,reveal_pad_row,hide_row,hide_pad_row,intercept_row,shortcut_hint};
+        return {mode,mode+52,scale,combat,motion,soar_row,soar_sub,motor_row,motor_sub,mecha_row,mecha_sub,motion_bottom,diag,page_bottom,shortcut,reveal_row,hide_row,shortcut_hint};
     }
     static void button(HDC dc,RECT r,const wchar_t* text,bool selected=false,bool enabled=true,bool radio=false){
         const auto brush=CreateSolidBrush(enabled&&selected?RGB(34,65,83):RGB(35,43,55));
@@ -135,17 +129,6 @@ public:
     static constexpr int sensory_bottom=sensory_top+260;
     static constexpr int hud_map_width=760,hud_map_height=476;
     static const wchar_t* language_name(int language){return languages[std::clamp(language,0,5)];}
-    static const wchar_t* gamepad_hint(int language){
-        static constexpr std::array<const wchar_t*,6> hints{
-            L"手柄：LB/RB 切页，十字键移动，A 确认/调整，B 返回",
-            L"Pad: LB/RB tabs, D-Pad focus, A select/adjust, B back",
-            L"パッド: LB/RB タブ切替、十字キー移動、A 確認/調整、B 戻る",
-            L"패드: LB/RB 탭, 방향키 이동, A 선택/조절, B 뒤로",
-            L"Геймпад: LB/RB вкладки, D-Pad фокус, A выбор, B назад",
-            L"手把：LB/RB 切換頁籤，十字鍵移動，A 確認/調整，B 返回",
-        };
-        return hints[static_cast<size_t>(std::clamp(language,0,5))];
-    }
     static void reset_page(Values& v,Page page){
         Values defaults{};
         if(page==Page::shoulder){
@@ -168,7 +151,6 @@ public:
             v.mecha_camera=defaults.mecha_camera;v.mecha_intensity=defaults.mecha_intensity;
             v.hud_shortcuts=defaults.hud_shortcuts;v.hud_reveal_key=defaults.hud_reveal_key;v.hud_reveal_modifiers=defaults.hud_reveal_modifiers;
             v.hud_hide_key=defaults.hud_hide_key;v.hud_hide_modifiers=defaults.hud_hide_modifiers;
-            v.hud_reveal_pad_buttons=defaults.hud_reveal_pad_buttons;v.hud_hide_pad_buttons=defaults.hud_hide_pad_buttons;
         }else if(page==Page::first_person){
             v.enable_first_person=defaults.enable_first_person;
             v.fov=100;v.shake=100;v.hide_head=true;v.body_follow_camera=true;v.body_follow_mode=0;v.character_facing_view=true;
@@ -301,7 +283,7 @@ private:
     Page last_camera_page_{Page::first_person};
 public:
     // All pages preserve the retained near clip and the other page's settings.
-    static void draw(HDC dc,bool recording=false,bool invalid_binding=false,Page page=Page::first_person,int recording_target=0,bool languages_open=false,int developer_page=0,bool diag_open=false,int ext_scroll_y=0,int* out_ext_scroll_max=nullptr,RECT* out_ext_scroll_region=nullptr,bool sensory_open=false,bool eye_advanced_open=false,bool gamepad_focus=false,int recording_pad_target=-1){
+    static void draw(HDC dc,bool recording=false,bool invalid_binding=false,Page page=Page::first_person,int recording_target=0,bool languages_open=false,int developer_page=0,bool diag_open=false,int ext_scroll_y=0,int* out_ext_scroll_max=nullptr,RECT* out_ext_scroll_region=nullptr,bool sensory_open=false,bool eye_advanced_open=false){
         (void)developer_page;
         using Id=wuwa_settings_text::Id;
         const auto v=store.get();
@@ -469,7 +451,6 @@ public:
             const bool following=v.hide_head||v.body_follow_camera;
             SetTextColor(dc,fp?RGB(232,239,246):RGB(117,133,150));
             label(dc,34,284+o+body_off,tr(Id::body_mode));
-            button(dc,{276,277+o+body_off,486,305+o+body_off},tr(Id::trial_facing),trial_facing.load(),fp&&following,true);
             button(dc,{34,308+o+body_off,178,344+o+body_off},tr(Id::body_off),!following,fp&&!v.hide_head,true);
             button(dc,{188,308+o+body_off,332,344+o+body_off},tr(Id::view_limits),following&&v.body_follow_mode==0,fp,true);
             button(dc,{342,308+o+body_off,486,344+o+body_off},tr(Id::body_follow),following&&v.body_follow_mode==1,fp,true);
@@ -499,13 +480,13 @@ public:
                 RECT box2{264,636+o+body_off,282,654+o+body_off};DrawFrameControl(dc,&box2,DFC_BUTTON,DFCS_BUTTONCHECK|(v.attack_compensation?DFCS_CHECKED:0)|(fp&&v.hide_head?0:DFCS_INACTIVE));
                 label(dc,292,634+o+body_off,tr(Id::attack_compensation));SetTextColor(dc,fp?RGB(232,239,246):RGB(117,133,150));
             }
-            if(mode!=0){
-                const int smoothing_y=(mode==2?634:676)+o+body_off,amount_y=(mode==2?678:720)+o+body_off;
+            if(mode==1){
+                const int smoothing_y=676+o+body_off,amount_y=720+o+body_off;
                 swprintf_s(text,tr(Id::smoothing),v.follow_stability);label(dc,36,smoothing_y,text);slider(dc,smoothing_y+26,v.follow_stability,fp);
                 if(v.face_motion)swprintf_s(text,tr(Id::amount),v.face_motion);
                 else swprintf_s(text,L"%ls",tr(Id::amount_zero));
                 label(dc,36,amount_y,text);slider(dc,amount_y+26,v.face_motion,fp);
-            }else{
+            }else if(mode==0){
                 SetTextColor(dc,RGB(149,169,189));label(dc,34,676+o+body_off,tr(Id::action_compensation_help));
             }
             }
@@ -591,20 +572,9 @@ public:
                 DrawTextW(dc,tr(Id::hud_shortcut_hide),-1,&hide_label,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
                 button(dc,{180,h.hide_row,402,h.hide_row+34},recording&&recording_target==3?tr(Id::record):hide_name.c_str(),recording&&recording_target==3,v.immersive_hud);
                 button(dc,{414,h.hide_row,486,h.hide_row+34},tr(Id::default_key),false,v.immersive_hud);
-                const auto reveal_pad=describe_gamepad_binding(v.hud_reveal_pad_buttons);
-                const auto hide_pad=describe_gamepad_binding(v.hud_hide_pad_buttons);
-                RECT reveal_pad_label{34,h.reveal_pad_row,176,h.reveal_pad_row+34};
-                DrawTextW(dc,tr(Id::gamepad_reveal_binding),-1,&reveal_pad_label,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
-                button(dc,{180,h.reveal_pad_row,402,h.reveal_pad_row+34},recording_pad_target==2?tr(Id::record):reveal_pad.c_str(),recording_pad_target==2,v.immersive_hud);
-                button(dc,{414,h.reveal_pad_row,486,h.reveal_pad_row+34},tr(Id::default_key),false,v.immersive_hud);
-                RECT hide_pad_label{34,h.hide_pad_row,176,h.hide_pad_row+34};
-                DrawTextW(dc,tr(Id::gamepad_hide_binding),-1,&hide_pad_label,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
-                button(dc,{180,h.hide_pad_row,402,h.hide_pad_row+34},recording_pad_target==3?tr(Id::record):hide_pad.c_str(),recording_pad_target==3,v.immersive_hud);
-                button(dc,{414,h.hide_pad_row,486,h.hide_pad_row+34},tr(Id::default_key),false,v.immersive_hud);
-                check(34,h.intercept_row,Id::hud_intercept_shortcut_input,v.hud_intercept_shortcut_input,v.immersive_hud);
                 SetTextColor(dc,invalid_binding?RGB(243,154,124):RGB(149,169,189));
                 RECT hint_rect{34,h.shortcut_hint,486,h.shortcut_hint+22};
-                DrawTextW(dc,invalid_binding?tr(Id::invalid_key):recording_pad_target>=0?tr(Id::gamepad_record_help):tr(Id::hud_shortcut_help),-1,&hint_rect,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+                DrawTextW(dc,invalid_binding?tr(Id::invalid_key):tr(Id::hud_shortcut_help),-1,&hint_rect,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
             }
             SetTextColor(dc,RGB(232,239,246));label(dc,34,h.combat+10,tr(Id::battle));
             const std::array<Id,4> cmodes{Id::combat_off,Id::combat_fp_shoulder,Id::combat_fp_orig,Id::combat_all_orig};
@@ -648,16 +618,14 @@ public:
         const auto settings_binding=wuwa_keys::describe({static_cast<uint32_t>(v.settings_key),static_cast<uint32_t>(v.settings_modifiers)});
         button(dc,{180,controls_footer+44,402,controls_footer+78},recording&&recording_target==1?tr(Id::record):settings_binding.c_str(),recording&&recording_target==1);
         button(dc,{414,controls_footer+44,486,controls_footer+78},tr(Id::default_key));
-        const auto cycle_pad=describe_gamepad_binding(v.gamepad_cycle_buttons);
-        const auto panel_pad=describe_gamepad_binding(v.gamepad_panel_buttons);
-        label(dc,34,controls_footer+96,tr(Id::gamepad_cycle_binding));
-        button(dc,{180,controls_footer+88,402,controls_footer+122},recording_pad_target==0?tr(Id::record):cycle_pad.c_str(),recording_pad_target==0);
-        button(dc,{414,controls_footer+88,486,controls_footer+122},tr(Id::default_key));
-        label(dc,34,controls_footer+140,tr(Id::gamepad_settings_binding));
-        button(dc,{180,controls_footer+132,402,controls_footer+166},recording_pad_target==1?tr(Id::record):panel_pad.c_str(),recording_pad_target==1);
-        button(dc,{414,controls_footer+132,486,controls_footer+166},tr(Id::default_key));
+        const bool ps=wuwa_panel_pad::playstation.load();
+        SetTextColor(dc,RGB(135,208,235));
+        label(dc,34,controls_footer+94,ps?L"PlayStation":L"Xbox");
+        SetTextColor(dc,RGB(215,226,237));
+        label(dc,34,controls_footer+120,tr(ps?Id::ps_camera:Id::xb_camera));
+        if(v.immersive_hud&&v.hud_shortcuts)label(dc,34,controls_footer+146,tr(ps?Id::ps_hud:Id::xb_hud));
         SetTextColor(dc,invalid_binding?RGB(243,154,124):RGB(149,169,189));
-        label(dc,34,controls_footer+176,invalid_binding?tr(Id::invalid_key):recording_pad_target>=0?tr(Id::gamepad_record_help):recording?tr(Id::record_help):gamepad_focus?gamepad_hint(v.language):tr(Id::shortcut_help));
+        label(dc,34,controls_footer+176,tr(invalid_binding?Id::invalid_key:recording?Id::record_help:ps?Id::ps_nav:Id::xb_nav));
         button(dc,{20,controls_footer+202,500,controls_footer+232},tr(Id::reset));
         SetTextColor(dc,RGB(118,140,159));label(dc,24,canvas_height-24,L"by BEILV123");label(dc,375,canvas_height-24,tr(Id::save));
         if(page==Page::general&&languages_open)
@@ -783,12 +751,11 @@ private:
     uint64_t fingerprint()const{
         const auto v=store.get();uint64_t value=1469598103934665603ULL;
         auto add=[&](uint64_t n){value=(value^n)*1099511628211ULL;};
-        for(int n:{v.fov,v.shake,v.follow_stability,v.face_motion,v.shoulder_preset,v.cycle_key,v.cycle_modifiers,v.settings_key,v.settings_modifiers,v.shoulder_distance_cm,v.shoulder_lateral_cm,v.language,v.hud_hide_delay,v.hud_scale,recording_target_,recording_pad_target_})add(static_cast<uint64_t>(n));
+        for(int n:{v.fov,v.shake,v.follow_stability,v.face_motion,v.shoulder_preset,v.cycle_key,v.cycle_modifiers,v.settings_key,v.settings_modifiers,v.shoulder_distance_cm,v.shoulder_lateral_cm,v.language,v.hud_hide_delay,v.hud_scale,recording_target_})add(static_cast<uint64_t>(n));
         add(v.immersive_hud);
-        add(v.hud_shortcuts);add(v.hud_intercept_shortcut_input);add(static_cast<uint64_t>(v.hud_reveal_key));add(v.hud_reveal_modifiers);
+        add(v.hud_shortcuts);add(static_cast<uint64_t>(v.hud_reveal_key));add(v.hud_reveal_modifiers);
         add(static_cast<uint64_t>(v.hud_hide_key));add(v.hud_hide_modifiers);
-        add(static_cast<uint64_t>(v.gamepad_cycle_buttons));add(static_cast<uint64_t>(v.gamepad_panel_buttons));
-        add(static_cast<uint64_t>(v.hud_reveal_pad_buttons));add(static_cast<uint64_t>(v.hud_hide_pad_buttons));
+        add(wuwa_panel_pad::playstation.load());
         add(v.hud_auto_hide);
         add(v.hud_hide_mode);add(v.hud_hide_guidance);add(v.hud_custom_mask);add(v.eye_height);add(v.eye_custom_offset);add(static_cast<uint64_t>(v.eye_forward_tenths_cm+100));add(static_cast<uint64_t>(v.eye_vertical_tenths_cm+100));add(eye_advanced_open_);add(v.hide_hair);add(v.dot_crosshair);
         add(v.plot_clean_ui);
@@ -847,7 +814,7 @@ private:
 #else
                 ,0
 #endif
-                ,diag_visible(),ext_scroll_y_,&ext_scroll_max_,&ext_scroll_region_,sensory_open_,eye_advanced_open_,focus_active_,recording_pad_target_
+                ,diag_visible(),ext_scroll_y_,&ext_scroll_max_,&ext_scroll_region_,sensory_open_,eye_advanced_open_
             );if(focus_active_)draw_focus(buffer);RestoreDC(buffer,saved);
             BitBlt(target,0,0,client.right,client.bottom,buffer,0,0,SRCCOPY);SelectObject(buffer,prior);
         }else{
@@ -859,7 +826,7 @@ private:
 #else
                 ,0
 #endif
-                ,diag_visible(),ext_scroll_y_,&ext_scroll_max_,&ext_scroll_region_,sensory_open_,eye_advanced_open_,focus_active_,recording_pad_target_
+                ,diag_visible(),ext_scroll_y_,&ext_scroll_max_,&ext_scroll_region_,sensory_open_,eye_advanced_open_
             );if(focus_active_)draw_focus(target);RestoreDC(target,saved);
         }
         ext_scroll_y_=std::clamp(ext_scroll_y_,0,ext_scroll_max_);
@@ -910,7 +877,6 @@ private:
     }
     void click(int x,int y){
         const int controls_footer=page_height(page_,sensory_open_,eye_advanced_open_)-footer_height;
-        if(recording_pad_target_>=0){recording_pad_target_=-1;recording_pad_buttons_=0;invalid_binding_=false;invalidate();}
         if(contains({close_left,14,500,48},x,y)){close();return;}
         if(page_==Page::general){
             if(contains({288,122,486,158},x,y)){languages_open_=!languages_open_;invalidate();return;}
@@ -992,17 +958,9 @@ private:
             invalid_binding_=!assign_keyboard_binding_at(v,settings?1:0,candidate);
             if(!invalid_binding_)changed=true;else invalidate();
         }
-        else if(contains({180,controls_footer+88,402,controls_footer+122},x,y)||contains({180,controls_footer+132,402,controls_footer+166},x,y)){
-            recording_pad_target_=y>=controls_footer+132?1:0;recording_pad_buttons_=0;recording_=false;invalid_binding_=false;invalidate();return;
-        }
-        else if(contains({414,controls_footer+88,486,controls_footer+122},x,y)||contains({414,controls_footer+132,486,controls_footer+166},x,y)){
-            const int target=y>=controls_footer+132?1:0;
-            recording_=false;invalid_binding_=!assign_gamepad_binding_at(v,target,target==1?gamepad_panel_default_buttons:gamepad_cycle_default_buttons);
-            if(!invalid_binding_)changed=true;else invalidate();
-        }
         else if(contains({20,controls_footer+202,500,controls_footer+232},x,y)){
             reset_page(v,page_);
-            if(page_==Page::first_person){eye_advanced_open_=false;trial_facing.store(false);}
+            if(page_==Page::first_person){eye_advanced_open_=false;}
             changed=true;
         }else if(page_==Page::first_person){
             const int o=module_offset;
@@ -1033,9 +991,6 @@ private:
                 else if(v.hide_head&&contains({34,266+o,486,294+o},x,y)){eye_advanced_open_=!eye_advanced_open_;invalidate();return;}
                 else if(eye_adv>0&&contains({32,320+o,488,344+o},x,y))drag_=15;
                 else if(eye_adv>0&&contains({32,368+o,488,392+o},x,y))drag_=16;
-                else if((v.hide_head||v.body_follow_camera)&&contains({276,277+o+body_off,486,305+o+body_off},x,y)){
-                    trial_facing.store(!trial_facing.load());invalidate();return;
-                }
                 else if(!v.hide_head&&contains({34,308+o+body_off,178,344+o+body_off},x,y)){v.body_follow_camera=false;changed=true;}
                 else if(contains({188,308+o+body_off,332,344+o+body_off},x,y)||contains({342,308+o+body_off,486,344+o+body_off},x,y)){
                     v.body_follow_camera=true;v.body_follow_mode=x>=342?1:0;changed=true;
@@ -1054,9 +1009,9 @@ private:
                         v.follow_character=false;v.full_head_rotation=false;
                         if(i==1)v.follow_character=true;else if(i==2)v.full_head_rotation=true;changed=true;
                     }
-                    const int smoothing_y=(v.full_head_rotation?660:702)+o+body_off,amount_y=(v.full_head_rotation?704:746)+o+body_off;
-                    if((v.follow_character||v.full_head_rotation)&&contains({32,smoothing_y-12,488,smoothing_y+12},x,y))drag_=2;
-                    else if((v.follow_character||v.full_head_rotation)&&contains({32,amount_y-12,488,amount_y+12},x,y))drag_=3;
+                    const int smoothing_y=702+o+body_off,amount_y=746+o+body_off;
+                    if(v.follow_character&&!v.full_head_rotation&&contains({32,smoothing_y-12,488,smoothing_y+12},x,y))drag_=2;
+                    else if(v.follow_character&&!v.full_head_rotation&&contains({32,amount_y-12,488,amount_y+12},x,y))drag_=3;
                 }
             }
         }else if(page_==Page::shoulder){
@@ -1121,28 +1076,11 @@ private:
                         recording_=false;invalid_binding_=!assign_keyboard_binding_at(v,3,{static_cast<uint32_t>(VK_OEM_3),0});
                         if(!invalid_binding_)changed=true;else invalidate();
                     }
-                    else if(v.hud_shortcuts&&contains({180,h.reveal_pad_row,402,h.reveal_pad_row+34},x,y)){
-                        recording_pad_target_=2;recording_pad_buttons_=0;recording_=false;invalid_binding_=false;invalidate();return;
-                    }
-                    else if(v.hud_shortcuts&&contains({414,h.reveal_pad_row,486,h.reveal_pad_row+34},x,y)){
-                        recording_=false;invalid_binding_=!assign_gamepad_binding_at(v,2,hud_reveal_pad_default_buttons);
-                        if(!invalid_binding_)changed=true;else invalidate();
-                    }
-                    else if(v.hud_shortcuts&&contains({180,h.hide_pad_row,402,h.hide_pad_row+34},x,y)){
-                        recording_pad_target_=3;recording_pad_buttons_=0;recording_=false;invalid_binding_=false;invalidate();return;
-                    }
-                    else if(v.hud_shortcuts&&contains({414,h.hide_pad_row,486,h.hide_pad_row+34},x,y)){
-                        recording_=false;invalid_binding_=!assign_gamepad_binding_at(v,3,hud_hide_pad_default_buttons);
-                        if(!invalid_binding_)changed=true;else invalidate();
-                    }
-                    else if(v.hud_shortcuts&&contains({34,h.intercept_row-4,486,h.intercept_row+26},x,y)){
-                        v.hud_intercept_shortcut_input=!v.hud_intercept_shortcut_input;changed=true;
-                    }
                 }
             }
         }
         if(changed){store.set(v);dirty_=true;if(v.hud_hide_mode!=3||!v.immersive_hud)close_hud_map();else if(hud_map_visible())InvalidateRect(hud_map_window_,nullptr,FALSE);invalidate();}
-        if(drag_>=0){SetCapture(window_);change(x);}
+        if(drag_>=0){drag_x_=x;change(x);}
     }
     bool hud_map_visible()const{return hud_map_window_&&IsWindowVisible(hud_map_window_);}
     void close_hud_map(){if(hud_map_window_)ShowWindow(hud_map_window_,SW_HIDE);}
@@ -1422,13 +1360,6 @@ private:
                 if(v.hud_hide_mode==3)button(FocusId::HudMapButton,{34,h.items,486,h.items+40});
                 slider(FocusId::HudScale,{32,h.scale,488,h.scale+44},5);
                 button(FocusId::HudShortcuts,{34,h.shortcut-4,486,h.shortcut+26});
-                if(v.hud_shortcuts){
-                    button(FocusId::HudRevealPadRecord,{180,h.reveal_pad_row,402,h.reveal_pad_row+34});
-                    button(FocusId::HudRevealPadDefault,{414,h.reveal_pad_row,486,h.reveal_pad_row+34});
-                    button(FocusId::HudHidePadRecord,{180,h.hide_pad_row,402,h.hide_pad_row+34});
-                    button(FocusId::HudHidePadDefault,{414,h.hide_pad_row,486,h.hide_pad_row+34});
-                    button(FocusId::HudInterceptGamepad,{34,h.intercept_row-4,486,h.intercept_row+26});
-                }
             }
             const FocusId combats[]{FocusId::CombatOff,FocusId::CombatFirstPersonShoulder,
                 FocusId::CombatFirstPersonOriginal,FocusId::CombatAllOriginal};
@@ -1459,7 +1390,6 @@ private:
                 }else{
                     const int eye_adv=eye_advanced_offset(v,sensory_open_,eye_advanced_open_);
                     const int body_off=eye_adv_bar+eye_adv;
-                    const bool following=v.hide_head||v.body_follow_camera;
                     const int mode=v.full_head_rotation?2:v.follow_character?1:0;
                     button(FocusId::DotCrosshair,{308,122+o,486,152+o});
                     button(FocusId::HideHead,{34,154+o,254,190+o});
@@ -1474,7 +1404,6 @@ private:
                         slider(FocusId::EyeForward,{32,306+o,488,344+o},15);
                         slider(FocusId::EyeVertical,{32,354+o,488,392+o},16);
                     }
-                    if(following)button(FocusId::TrialFacing,{276,277+o+body_off,486,305+o+body_off});
                     if(!v.hide_head)button(FocusId::BodyOff,{34,308+o+body_off,178,344+o+body_off});
                     button(FocusId::BodyLimits,{188,308+o+body_off,332,344+o+body_off});
                     button(FocusId::BodyFollow,{342,308+o+body_off,486,344+o+body_off});
@@ -1489,8 +1418,8 @@ private:
                         button(FocusId::ActionCompensation,{34,626+o+body_off,254,662+o+body_off});
                         button(FocusId::AttackCompensation,{264,626+o+body_off,486,662+o+body_off});
                     }
-                    if(mode!=0){
-                        const int smoothing_y=(mode==2?634:676)+o+body_off;
+                    if(mode==1){
+                        const int smoothing_y=676+o+body_off;
                         const int amount_y=smoothing_y+44;
                         slider(FocusId::FollowStability,{32,smoothing_y-30,488,smoothing_y+28},2);
                         slider(FocusId::FaceMotion,{32,amount_y-30,488,amount_y+28},3);
@@ -1521,10 +1450,6 @@ private:
         }
         button(FocusId::CycleDefault,{414,controls_footer,486,controls_footer+34});
         button(FocusId::SettingsDefault,{414,controls_footer+44,486,controls_footer+78});
-        button(FocusId::CyclePadRecord,{180,controls_footer+88,402,controls_footer+122});
-        button(FocusId::CyclePadDefault,{414,controls_footer+88,486,controls_footer+122});
-        button(FocusId::SettingsPadRecord,{180,controls_footer+132,402,controls_footer+166});
-        button(FocusId::SettingsPadDefault,{414,controls_footer+132,486,controls_footer+166});
         button(FocusId::ResetPage,{20,controls_footer+202,500,controls_footer+232});
         return targets;
     }
@@ -1687,7 +1612,6 @@ private:
         const int next=index<0?(delta>0?0:2):(index+delta+3)%3;
         const Page target=order[next];
         recording_=false;invalid_binding_=false;languages_open_=false;
-        recording_pad_target_=-1;recording_pad_buttons_=0;
         if(page_!=target){
             if(target!=Page::general){close_hud_map();close_diag_window();}
             page_=target;last_camera_page_=target;
@@ -1708,12 +1632,8 @@ private:
         SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(pen);
     }
 public:
-    bool gamepad_recording()const{return recording_pad_target_>=0;}
     void gamepad_reset(){
-        const bool had_capture=recording_pad_target_>=0;
         pad_buttons_=0;pad_dirs_=0;pad_next_repeat_=0;pad_dir_start_=0;
-        recording_pad_target_=-1;recording_pad_buttons_=0;
-        if(had_capture)invalid_binding_=false;
     }
     void gamepad_adopt(WORD buttons){
         pad_buttons_=buttons;
@@ -1722,33 +1642,13 @@ public:
     }
     void gamepad_update(WORD buttons,uint64_t now){
         if(!visible()||!owner_active()){
-            const bool had_capture=recording_pad_target_>=0;
             gamepad_reset();
-            if(had_capture&&visible())invalidate();
             return;
         }
         const WORD pressed=static_cast<WORD>(buttons&~pad_buttons_);
         pad_buttons_=buttons;
         if(recording_){
             if(pressed&XINPUT_GAMEPAD_B){recording_=false;invalid_binding_=false;focus_active_=true;invalidate();}
-            pad_dirs_=0;pad_next_repeat_=0;pad_dir_start_=0;return;
-        }
-        if(recording_pad_target_>=0){
-            if(pressed&XINPUT_GAMEPAD_START){
-                recording_pad_target_=-1;recording_pad_buttons_=0;invalid_binding_=false;invalidate();
-                pad_dirs_=0;pad_next_repeat_=0;pad_dir_start_=0;return;
-            }
-            const WORD added=static_cast<WORD>(pressed&gamepad_binding_allowed);
-            if(added){recording_pad_buttons_|=added;invalid_binding_=false;invalidate();}
-            if(recording_pad_buttons_&&(buttons&gamepad_binding_allowed)==0){
-                auto v=store.get();
-                if(assign_gamepad_binding_at(v,recording_pad_target_,recording_pad_buttons_)){
-                    recording_pad_target_=-1;recording_pad_buttons_=0;invalid_binding_=false;
-                    store.set(v);dirty_=true;invalidate();
-                }else{
-                    recording_pad_buttons_=0;invalid_binding_=true;invalidate();
-                }
-            }
             pad_dirs_=0;pad_next_repeat_=0;pad_dir_start_=0;return;
         }
         if(hud_map_visible()){
@@ -1832,7 +1732,7 @@ private:
             self->invalidate();return 0;
         }
         if(msg==WM_LBUTTONUP){self->moving_=false;self->drag_=-1;if(GetCapture()==h)ReleaseCapture();return 0;}
-        if(msg==WM_CAPTURECHANGED){self->moving_=false;self->drag_=-1;return 0;}
+        if(msg==WM_CAPTURECHANGED){self->moving_=false;return 0;}
         if(msg==WM_TIMER&&key==2){self->poll_pointer();return 0;}
         if(msg==WM_TIMER){
             if(!self->owner_active()||wuwa_ext_host::close_panel_requested.exchange(false,std::memory_order_relaxed)){self->clear_captured_keys();self->close();return 0;}
@@ -1865,7 +1765,7 @@ public:
     void fixture_click_hud_map(int x,int y){click_hud_map(x,y);}
     bool fixture_keep_open{};
 #endif
-    std::atomic<uint64_t> layout_changes{},paint_count{};
+    std::atomic<uint64_t> layout_changes{},paint_count{},slider_moves{};
     std::atomic<bool> save_failed{false};
     std::atomic<const char*> last_open_failure{"NONE"};
     void clear_captured_keys(){captured_keys_.fill(false);}
@@ -1901,6 +1801,23 @@ public:
         POINT screen{};if(!cursor.actual_position(screen))return;
         const bool changed=primary_down_!=down;
         primary_down_=down;
+        // The game may reclaim capture while the physical button is still down.
+        // Track the slider directly in panel coordinates, including outside its bounds.
+        if(drag_>=0){
+            POINT client=screen;
+            if(ScreenToClient(window_,&client)){
+                const int x=pointer(MAKELPARAM(client.x,client.y)).x;
+                if(x!=drag_x_){
+                    drag_x_=x;
+                    ++slider_moves;
+                    dispatching_pointer_=true;
+                    change(x);
+                    dispatching_pointer_=false;
+                }
+            }
+            if(!down)drag_=-1;
+            return;
+        }
         for(HWND target:{diag_window_,hud_map_window_,window_}){
             if(!target||!IsWindowVisible(target)||(dragging&&target!=window_))continue;
             RECT bounds{};POINT p=screen;

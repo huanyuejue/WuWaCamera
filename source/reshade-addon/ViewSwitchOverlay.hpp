@@ -57,9 +57,9 @@ inline void draw_docked(reshade::api::effect_runtime* runtime){
         return;
     }
     if(ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)||
-       ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows)||renderer.recording()||renderer.gamepad_recording())state.see_dock();
+       ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows)||renderer.recording())state.see_dock();
     renderer.draw_settings_contents(window);
-    if(ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)||renderer.recording()||renderer.gamepad_recording())state.see_dock();
+    if(ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)||renderer.recording())state.see_dock();
 }
 
 inline void draw_frame(reshade::api::effect_runtime* runtime){

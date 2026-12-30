@@ -18,7 +18,7 @@ enum class Id {
     shoulder_idle_cinema,shoulder_idle_delay_short,fp_sensory,fp_autofocus,eye_advanced,eye_forward_cm,eye_vertical_cm,
     combat_off,combat_fp_shoulder,combat_fp_orig,combat_all_orig,
     combat_help_0,combat_help_1,combat_help_2,combat_help_3,
-    fp_headbob,fp_headbob_off,fp_autofocus_help,diag_log_hint,fp_listener,fp_distortion,fp_distortion_help,panini_paused,panini_checking,body_adaptive,body_adaptive_help,diag_mask,trial_facing,hud_shortcuts,hud_shortcut_reveal,hud_shortcut_hide,hud_shortcut_help,hud_intercept_shortcut_input,gamepad_cycle_binding,gamepad_settings_binding,gamepad_reveal_binding,gamepad_hide_binding,gamepad_record_help,count
+    fp_headbob,fp_headbob_off,fp_autofocus_help,diag_log_hint,fp_listener,fp_distortion,fp_distortion_help,panini_paused,panini_checking,body_adaptive,body_adaptive_help,diag_mask,hud_shortcuts,hud_shortcut_reveal,hud_shortcut_hide,hud_shortcut_help,ps_camera,ps_hud,ps_nav,xb_camera,xb_nav,xb_hud,count
 };
 inline constexpr std::array<std::array<const wchar_t*,3>,static_cast<size_t>(Id::count)> entries{{
     {L"相机设置 · V1.3.4",L"Camera settings · V1.3.4",L"カメラ設定・V1.3.4"},
@@ -48,7 +48,7 @@ inline constexpr std::array<std::array<const wchar_t*,3>,static_cast<size_t>(Id:
     {L"完整随头视角",L"Full head follow",L"頭部完全追従"},
     {L"稳定头部锚点，鼠标自由观察",L"Stable head anchor with free mouse look.",L"頭部の位置を安定させ、マウスで自由に見回します"},
     {L"跟随头部俯仰，可叠加动作转向补偿",L"Head pitch follow; optional motion-turn compensation.",L"頭の上下に追従。動作の旋回補正も選択可能"},
-    {L"随头部俯仰、转向与翻滚（实验）",L"Follow head pitch, yaw and roll (experimental).",L"頭の上下・左右・傾きに追従（試験機能）"},
+    {L"鼠标或右摇杆自由转动，保留头部转动与翻滚",L"Mouse or right stick to look. Follows head rolls and flips.",L"マウス・右スティックで視点操作。頭の回転にも追従"},
     {L"隐藏头部开启时，使用已适配的稳定视角",L"Hiding the head uses the stable view.",L"頭部を非表示にすると安定した視点を使用します"},
     {L"关闭后恢复这里保存的动作跟随选择",L"Turn it off to restore your saved motion mode.",L"オフにすると保存済みの追従モードに戻ります"},
     {L"头部跟随平滑：%d%%",L"Head follow smoothing: %d%%",L"頭部追従の滑らかさ：%d%%"},
@@ -79,7 +79,7 @@ inline constexpr std::array<std::array<const wchar_t*,3>,static_cast<size_t>(Id:
     {L"默认",L"Reset",L"標準"},
     {L"按键保留或与另一热键重复，请换一个",L"Reserved or duplicate shortcut. Choose another.",L"予約済み・重複キーです。別のキーを選んでください"},
     {L"支持 Ctrl / Shift / Alt；Esc 取消",L"Ctrl / Shift / Alt supported; Esc cancels.",L"Ctrl / Shift / Alt 対応。Esc で取消"},
-    {L"点击键盘按键录入热键；手柄按键可在下方单独自定义",L"Click to bind keyboard hotkeys; gamepad shortcuts are set below",L"クリックでキーボード割当；パッドボタンは下で個別に設定"},
+    {L"手柄同键时，短按切视角，长按 0.6 秒打开设置",L"Same pad binding: tap to cycle, hold 0.6s for settings",L"パッド同一キー：短押しで視点切替、0.6秒長押しで設定"},
     {L"重置本页",L"Reset this page",L"このページをリセット"},
     {L"关闭后自动保存",L"Auto-save",L"閉じると保存"},
     {L"沉浸式 UI",L"Immersive HUD",L"没入型HUD"},
@@ -210,17 +210,16 @@ inline constexpr std::array<std::array<const wchar_t*,3>,static_cast<size_t>(Id:
     {L"自适应",L"Adaptive",L"自動追従"},
     {L"平视自由跟转；低头看身体停转（开阈值跟转可超限缓转）",L"Full follow ahead; pauses looking down (threshold optional).",L"正面は自由追従、下向き時は停止（しきい値で超過追従）"},
     {L"头部遮罩",L"Head mask",L"頭部マスク"},
-    {L"实验镜头朝向",L"Camera facing (test)",L"視点追従テスト"},
     {L"沉浸式 UI 快捷键",L"Immersive HUD shortcuts",L"没入型 HUD ショートカット"},
-    {L"按住显示隐藏 UI",L"Reveal while held",L"長押しで表示"},
+    {L"长按显示 5 秒",L"Hold: show 5s",L"長押しで5秒表示"},
     {L"隐藏全部 UI",L"Hide all HUD (toggle)",L"すべての HUD を隠す"},
-    {L"点击按键录入；手柄可同时按两个按键，按 Start 退出",L"Click to bind; gamepad supports two-button chords, Start cancels",L"押して割当；パッドは2つ同時まで、Start で取消"},
-    {L"拦截 HUD 快捷键的游戏输入",L"Block game input for HUD shortcuts",L"HUD ショートカットのゲーム入力を遮断"},
-    {L"视角切换手柄键",L"Cycle view (gamepad)",L"視点切替（パッド）"},
-    {L"设置唤出手柄键",L"Open settings (gamepad)",L"設定呼出（パッド）"},
-    {L"按住显示（手柄）",L"Reveal (gamepad)",L"長押し表示（パッド）"},
-    {L"隐藏全部（手柄）",L"Hide all (gamepad)",L"全非表示（パッド）"},
-    {L"请按手柄按键（可同时按两个），按 Start 退出",L"Press gamepad button(s), up to two; Start cancels",L"パッドのボタンを押して割当（2つまで同時可）、Start で取消"},
+    {L"点击录入键盘快捷键，Esc 取消",L"Click to bind a key, Esc cancels",L"クリックでキー設定、Esc で取消"},
+    {L"L1 + L3　短按切视角，长按 0.6 秒打开设置",L"L1 + L3   Tap to cycle, hold 0.6s for settings",L"L1 + L3　短押しで視点切替、0.6秒長押しで設定"},
+    {L"触摸板　上滑显示 5 秒，下滑切换全部隐藏",L"Touchpad   Swipe up: show 5s, down: toggle hide all",L"タッチパッド　上で5秒表示、下で全非表示切替"},
+    {L"L1/R1 切页　方向键移动　× 确认　○ 返回",L"L1/R1 tabs   D-pad move   × select   ○ back",L"L1/R1 タブ　方向キー 移動　× 決定　○ 戻る"},
+    {L"LB + LS　短按切视角，长按 0.6 秒打开设置",L"LB + LS   Tap to cycle, hold 0.6s for settings",L"LB + LS　短押しで視点切替、0.6秒長押しで設定"},
+    {L"LB/RB 切页　方向键移动　A 确认　B 返回",L"LB/RB tabs   D-pad move   A select   B back",L"LB/RB タブ　方向キー 移動　A 決定　B 戻る"},
+    {L"LB + RS　短按显示 5 秒，长按 0.6 秒切换全部隐藏",L"LB + RS   Tap: show 5s, hold 0.6s: toggle hide all",L"LB + RS　短押しで5秒表示、0.6秒長押しで全非表示切替"},
 }};
 inline const wchar_t* diagnostic_zh(std::string_view code){
     if(code=="RUNTIME_IDENTITY_MISMATCH")return L"运行库版本未通过校验";
@@ -271,7 +270,6 @@ inline const wchar_t* get(Id id,int language){
     case Id::fp_dynamics_help:return std::array{L"활강/탈것 기울기, 질주 FOV, 착지 반동 및 아래 시선 보정",L"Наклон в полёте/транспорте, FOV бега, посадка и взгляд вниз",L"滑翔/載具壓彎微傾、衝刺動態 FOV、落地微沉與低頭避領口"}[index];
     case Id::idle_compensation:return std::array{L"대기 동작 보정",L"Комп. ожидания",L"待機動作補償"}[index];
     case Id::attack_compensation:return std::array{L"공격 동작 보정",L"Комп. атаки",L"攻擊動作補償"}[index];
-    case Id::trial_facing:return std::array{L"시점 추적 테스트",L"Тест поворота",L"實驗鏡頭朝向"}[index];
     case Id::diag_mask:return std::array{L"머리 마스크",L"Маска головы",L"頭部遮罩"}[index];
     case Id::diag_title:return std::array{L"기능 동작 진단",L"Диагностика функций",L"功能運行診斷"}[index];
     case Id::diag_open:return std::array{L"상세 보기",L"Подробнее",L"查看詳情"}[index];
@@ -386,7 +384,7 @@ inline const wchar_t* get(Id id,int language){
     case Id::full: return std::array{L"전체 머리 추적",L"Все движения",L"完整隨頭視角"}[index];
     case Id::stable_help: return std::array{L"머리 위치 안정화 · 자유 시점",L"Стабильная опора и свободный обзор",L"穩定頭部錨點，自由觀察"}[index];
     case Id::follow_help: return std::array{L"머리 상하 추적 · 동작 회전 보정 선택 가능",L"Наклоны головы и опциональная компенсация",L"跟隨頭部俯仰，可疊加動作轉向補償"}[index];
-    case Id::full_help: return std::array{L"머리 상하·좌우·기울기 전체 추적 (실험)",L"Все повороты головы и крен (эксперимент)",L"隨頭部俯仰、轉向與翻滾（實驗）"}[index];
+    case Id::full_help: return std::array{L"마우스나 오른쪽 스틱으로 시점 조작, 머리 회전도 반영",L"Обзор мышью или правым стиком с поворотами головы",L"滑鼠或右搖桿自由轉動，保留頭部轉動與翻滾"}[index];
     case Id::smoothing: return std::array{L"머리 추적 부드러움: %d%%",L"Сглаживание: %d%%",L"頭部跟隨平滑度：%d%%"}[index];
     case Id::amount: return std::array{L"머리 회전량: %d%%",L"Поворот головы: %d%%",L"隨頭旋轉幅度：%d%%"}[index];
     case Id::amount_zero: return std::array{L"머리 회전 없음",L"Без поворота головы",L"不疊加頭部旋轉"}[index];
@@ -406,7 +404,7 @@ inline const wchar_t* get(Id id,int language){
     case Id::default_key: return std::array{L"기본값",L"Сброс",L"預設"}[index];
     case Id::invalid_key: return std::array{L"사용 중이거나 예약된 키입니다",L"Клавиша занята или зарезервирована",L"按鍵已使用或保留，請更換"}[index];
     case Id::record_help: return std::array{L"Ctrl / Shift / Alt 지원, Esc 취소",L"Ctrl / Shift / Alt, Esc для отмены",L"支援 Ctrl / Shift / Alt，Esc 取消"}[index];
-    case Id::shortcut_help: return std::array{L"키보드 키로 입력; 패드 단축키는 아래에서 설정",L"Кликните для клавиш; геймпад ниже",L"點擊鍵盤按鍵錄入；手把按鍵可在下方單獨自訂"}[index];
+    case Id::shortcut_help: return std::array{L"같은 패드 버튼: 짧게 눌러 시점 전환, 0.6초 길게 눌러 설정",L"Одна кнопка: смена вида, удержание 0,6 с — настройки",L"手把同鍵時，短按切視角，長按 0.6 秒開啟設定"}[index];
     case Id::reset: return std::array{L"이 페이지 초기화",L"Сбросить страницу",L"重設本頁"}[index];
     case Id::save: return std::array{L"자동 저장",L"Автосохранение",L"自動儲存"}[index];
     case Id::hud: return std::array{L"몰입형 HUD",L"Иммерсивный интерфейс",L"沉浸式介面"}[index];
@@ -448,15 +446,15 @@ inline const wchar_t* get(Id id,int language){
     case Id::hud_kept_help: return std::array{L"유지: 미니맵·퀘스트 및 캐릭터 전환",L"Остаётся: мини-карта, задания и отряд",L"保留：小地圖、任務和角色切換"}[index];
     case Id::hud_independent: return std::array{L"마커 숨김 시 퀘스트 유지 · 모두 숨김은 즉시 적용",L"Метки не скрывают задания; «Скрыть всё» сразу",L"標記開關保留左上任務；全部隱藏立即生效"}[index];
     case Id::hud_shortcuts: return std::array{L"몰입형 UI 단축키",L"Горячие клавиши иммерсивного HUD",L"沉浸式 UI 快捷鍵"}[index];
-    case Id::hud_shortcut_reveal: return std::array{L"누르는 동안 숨긴 UI 표시",L"Удерживать: показать скрытый HUD",L"按住顯示隱藏 UI"}[index];
+    case Id::hud_shortcut_reveal: return std::array{L"길게 눌러 5초 표시",L"Зажать: HUD на 5 с",L"長按顯示 5 秒"}[index];
     case Id::hud_shortcut_hide: return std::array{L"모든 HUD 숨기기 (전환)",L"Скрыть весь HUD",L"隱藏全部 UI"}[index];
-    case Id::hud_shortcut_help: return std::array{L"눌러서 지정; 패드 버튼 최대 2개 동시, Start로 취소",L"Нажмите для назначения; геймпад до 2 кнопок, Start — отмена",L"按鍵錄入；手把可同時按兩個按鍵，按 Start 退出"}[index];
-    case Id::hud_intercept_shortcut_input: return std::array{L"HUD 단축키의 게임 입력 차단",L"Блокировать игровой ввод для горячих клавиш HUD",L"攔截 HUD 快捷鍵的遊戲輸入"}[index];
-    case Id::gamepad_cycle_binding: return std::array{L"시점 전환 패드 키",L"Смена вида (геймпад)",L"視角切換手把鍵"}[index];
-    case Id::gamepad_settings_binding: return std::array{L"설정 열기 패드 키",L"Открыть настройки (геймпад)",L"設定喚出手把鍵"}[index];
-    case Id::gamepad_reveal_binding: return std::array{L"누르는 동안 표시 (패드)",L"Показать (геймпад)",L"按住顯示（手把）"}[index];
-    case Id::gamepad_hide_binding: return std::array{L"전체 숨기기 (패드)",L"Скрыть всё (геймпад)",L"隱藏全部（手把）"}[index];
-    case Id::gamepad_record_help: return std::array{L"패드 버튼 입력 (최대 2개 동시), Start로 취소",L"Нажмите кнопку геймпада (до двух), Start — отмена",L"按手把按鍵錄入（可同時按兩個），按 Start 退出"}[index];
+    case Id::hud_shortcut_help: return std::array{L"클릭하여 키 지정, Esc로 취소",L"Нажмите для назначения, Esc — отмена",L"點擊錄入鍵盤快捷鍵，Esc 取消"}[index];
+    case Id::ps_camera: return std::array{L"L1 + L3   짧게 시점 전환, 0.6초 길게 설정",L"L1 + L3   Смена вида, удержание 0,6 с — настройки",L"L1 + L3　短按切視角，長按 0.6 秒開啟設定"}[index];
+    case Id::ps_hud: return std::array{L"터치패드   위로 5초 표시, 아래로 전체 숨김 전환",L"Панель   Вверх — показать на 5 с, вниз — скрыть/вернуть",L"觸控板　上滑顯示 5 秒，下滑切換全部隱藏"}[index];
+    case Id::ps_nav: return std::array{L"L1/R1 탭   방향키 이동   × 확인   ○ 뒤로",L"L1/R1 вкладки   Крестовина   × выбор   ○ назад",L"L1/R1 切頁　方向鍵移動　× 確認　○ 返回"}[index];
+    case Id::xb_camera: return std::array{L"LB + LS   짧게 시점 전환, 0.6초 길게 설정",L"LB + LS   Смена вида, удержание 0,6 с — настройки",L"LB + LS　短按切視角，長按 0.6 秒開啟設定"}[index];
+    case Id::xb_nav: return std::array{L"LB/RB 탭   방향키 이동   A 확인   B 뒤로",L"LB/RB вкладки   Крестовина   A выбор   B назад",L"LB/RB 切頁　方向鍵移動　A 確認　B 返回"}[index];
+    case Id::xb_hud: return std::array{L"LB + RS   짧게 5초 표시, 0.6초 길게 전체 숨김 전환",L"LB + RS   Показать на 5 с, 0,6 с — скрыть/вернуть",L"LB + RS　短按顯示 5 秒，長按 0.6 秒切換全部隱藏"}[index];
     case Id::dynamic_fov: return std::array{L"다이내믹 FOV",L"Динамический FOV",L"動態 FOV"}[index];
     case Id::dynamic_fov_help: return std::array{L"전투 시 시야 확대 · 질주 시 속도감 강화",L"Шире обзор в бою; эффект скорости при беге",L"戰鬥時擴大視野，持續衝刺時增強速度感"}[index];
     case Id::dynamic_fov_scope: return std::array{L"어깨 너머 전용 · 부드럽게 변화, 끄면 복원",L"Только через плечо; плавный переход, выкл. — сброс",L"僅影響越肩視角；平緩變化，關閉後恢復"}[index];

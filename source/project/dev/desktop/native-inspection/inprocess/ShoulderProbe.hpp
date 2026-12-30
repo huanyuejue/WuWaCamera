@@ -258,6 +258,9 @@ inline void report(Context& ctx,const capture::fs::path& path,const char* status
          << ",\"settings_input_ready\":" << (wuwa_window::settings_input_ready()?"true":"false")
          << ",\"settings_panel_failed\":" << (ctx.pipeline.input.panel_failed?"true":"false")
          << ",\"last_panel_open_failure\":" << capture::quoted(ctx.pipeline.input.panel.last_open_failure.load())
+         << ",\"slider_moves\":" << ctx.pipeline.input.panel.slider_moves.load()
+         << ",\"sony_button_presses\":" << ctx.pipeline.input.sony_presses.load()
+         << ",\"cycle_taps\":" << ctx.pipeline.input.cycle_taps.load()
          << ",\"settings_save_failed\":" << (ctx.pipeline.input.panel.save_failed?"true":"false")
 #else
          << ",\"first_person_hotkey\":" << capture::quoted(ctx.pipeline.input.configurable_keys.config.first_name)
@@ -512,11 +515,11 @@ inline void run(const capture::fs::path& output,int64_t expiry
 #endif
             ctx->pipeline.body_hook_ready(false);
         }
-        bool need_hud_bootstrap=false;
+        bool need_managed_bootstrap=false;
 #ifdef WUWA_BODY_MANAGED_FACING
-        if(want_hud&&wuwa_body_managed::bridge.needs_poll(false,false,true))need_hud_bootstrap=true;
+        need_managed_bootstrap=wuwa_body_managed::bridge.needs_poll(false,false,want_hud);
 #endif
-        if(want_cam||need_hud_bootstrap||wuwa_settings::idle_cinema_managed_owned){
+        if(want_cam||need_managed_bootstrap||wuwa_settings::idle_cinema_managed_owned){
             viewpoint_disable_since=0;
             (void)ensure_viewpoint_hook(initial&&want_cam);
         }else if(ctx->hook.enabled()){

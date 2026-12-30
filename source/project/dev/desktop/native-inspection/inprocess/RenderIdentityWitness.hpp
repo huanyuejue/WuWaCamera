@@ -17,7 +17,7 @@ struct Frame {
     std::array<float,3> root{},eye{},rotation{},head{};
     std::array<float,12> mesh_transform{};
     bool head_valid{};
-    bool trial_move{},trial_hover{},trial_water{};
+    bool mecha_hover{},mecha_water{};
     bool first_person_output{},high_eye{};
     float fov{};
     // Exit coverage is rendering-only. Never grant camera or body control.

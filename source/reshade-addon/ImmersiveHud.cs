@@ -1106,8 +1106,14 @@ namespace WuWaCamera {
                 SkillVisibility(Root(Read(top,"HomeButton")),true,false);
                 SkillVisibility(Root(Read(top,"GamepadTopPanel")),true,false);
             }
-            FadeRoot(miniMapRoot,GroupOpacity(0,extendedOpacity),pureMode);
-            FadeRoot(miniMapContentRoot,GroupOpacity(0,extendedOpacity),pureMode);
+            // PositionNavigation parents the map to BattleView. Pay only the portion
+            // of the fade that is not already inherited from that parent.
+            float mapOpacity=GroupOpacity(0,extendedOpacity);
+            if(Valid(miniMapRoot)){
+                if(extendedOpacity<1&&SameItem(Call(miniMapRoot,"GetAttachParent"),Root(view)))
+                    mapOpacity=extendedOpacity>0?Math.Min(1f,mapOpacity/extendedOpacity):1f;
+                FadeRoot(miniMapRoot,mapOpacity,pureMode);
+            }else FadeRoot(miniMapContentRoot,mapOpacity,pureMode);
             FadeRoot(missionRoot,GroupOpacity(1,extendedOpacity),pureMode);
             FadeRoot(trackingRoot,guidanceOpacity,pureMode);
             foreach(DictionaryEntry entry in panels){
@@ -1571,8 +1577,9 @@ namespace WuWaCamera {
             bool hideAllFade=(settings&HideAllFade)!=0;
             double dt=cinemaTime<0?.016:Math.Max(0,Math.Min(.05,now-cinemaTime));
             cinemaTime=now;
-            cinemaOpacity=cinematicHide?Math.Max(0,cinemaOpacity-(float)(dt/(hideAllFade?.35:1.2))):Math.Min(1,cinemaOpacity+(float)(dt/.35));
-            revealOpacity=reveal?Math.Min(1,revealOpacity+(float)(dt/.35)):Math.Max(0,revealOpacity-(float)(dt/.35));
+            const double fadeIn=.8,fadeOut=1.0;
+            cinemaOpacity=cinematicHide?Math.Max(0,cinemaOpacity-(float)(dt/(hideAllFade?fadeOut:1.2))):Math.Min(1,cinemaOpacity+(float)(dt/fadeIn));
+            revealOpacity=reveal?Math.Min(1,revealOpacity+(float)(dt/fadeIn)):Math.Max(0,revealOpacity-(float)(dt/fadeOut));
             bool enabled = (settings & 1) != 0;
             if (!enabled) {
                 revealOpacity=0;
