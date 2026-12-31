@@ -8,6 +8,24 @@
 #include "PanelGamepadInput.hpp"
 #include "../../../../../reshade-addon/WuWaCameraGdiExtRenderer.hpp"
 #include <vector>
+#ifdef _MSC_VER
+#pragma comment(lib,"gdiplus.lib")
+#endif
+#include <objbase.h>
+#include <objidl.h>
+#include <propidl.h>
+#include <gdiplus.h>
+#include <cstring>
+
+namespace wuwa_gdiplus {
+inline bool ensure(){
+    static const bool ready=[](){
+        Gdiplus::GdiplusStartupInput input;ULONG_PTR token{};
+        return Gdiplus::GdiplusStartup(&token,&input,nullptr)==Gdiplus::Ok;
+    }();
+    return ready;
+}
+}
 
 namespace wuwa_settings {
 class Panel {
@@ -23,12 +41,14 @@ class Panel {
     uint64_t last_visual_{};
     int ext_scroll_y_{0},ext_scroll_max_{0};
     RECT ext_scroll_region_{};
+    int rounded_w_{},rounded_h_{},rounded_logical_h_{};
+    int hud_map_round_w_{},hud_map_round_h_{};
     // I key controller focus by role instead of index, so rows that appear or
     // disappear after a toggle never shift the current selection.
     enum class FocusId {
         none,LanguageButton,Language0,Language1,Language2,Language3,Language4,Language5,
         HudEnabled,HudAlways,HudOutCombat,HudDelayMinus,HudDelayPlus,
-        HudScopeNone,HudScopePartial,HudScopeAll,HudScopeCustom,HudMapButton,HudScale,HudShortcuts,
+        HudScopeNone,HudScopePartial,HudScopeAll,HudScopeCustom,HudMapButton,HudScale,HudShortcuts,UiScaleMinus,UiScalePlus,
         CombatOff,CombatFirstPersonShoulder,CombatFirstPersonOriginal,CombatAllOriginal,
         GamepadCycle,Soaring,SoaringIntensity,Motorcycle,MotorcycleIntensity,
         Mecha,MechaIntensity,Diagnostics,
@@ -72,7 +92,7 @@ class Panel {
         int shortcut,reveal_row,hide_row,shortcut_hint;
     };
     static HudLayout hud_layout(const Values& v){
-        const int mode=v.hud_auto_hide?342:298;
+        const int mode=(v.hud_auto_hide?342:298)+52;
         const int scale=mode+(v.hud_hide_mode==3?112:88);
         const int shortcut=scale+52;
         const int reveal_row=shortcut+32;
@@ -92,30 +112,181 @@ class Panel {
         const int page_bottom=diag+64+188;
         return {mode,mode+52,scale,combat,motion,soar_row,soar_sub,motor_row,motor_sub,mecha_row,mecha_sub,motion_bottom,diag,page_bottom,shortcut,reveal_row,hide_row,shortcut_hint};
     }
-    static void button(HDC dc,RECT r,const wchar_t* text,bool selected=false,bool enabled=true,bool radio=false){
-        const auto brush=CreateSolidBrush(enabled&&selected?RGB(34,65,83):RGB(35,43,55));
-        const auto pen=CreatePen(PS_SOLID,1,enabled&&selected?RGB(101,205,220):RGB(65,78,96));
+    static bool ensure_gdiplus(){return wuwa_gdiplus::ensure();}
+    static void rounded_path(const RECT& r,int radius,Gdiplus::GraphicsPath& path){
+        const float l=static_cast<float>(r.left),t=static_cast<float>(r.top),w=static_cast<float>(r.right-r.left),h=static_cast<float>(r.bottom-r.top);
+        const float d=static_cast<float>(radius);
+        if(d<=0.1f){path.AddRectangle(Gdiplus::RectF(l,t,w,h));return;}
+        path.AddArc(l,t,d,d,180.0f,90.0f);
+        path.AddArc(l+w-d,t,d,d,270.0f,90.0f);
+        path.AddArc(l+w-d,t+h-d,d,d,0.0f,90.0f);
+        path.AddArc(l,t+h-d,d,d,90.0f,90.0f);
+        path.CloseFigure();
+    }
+    static void round_box(HDC dc,const RECT& r,int radius,COLORREF fill,COLORREF border,int border_width=1,bool dashed=false){
+        if(r.right<=r.left||r.bottom<=r.top)return;
+        if(ensure_gdiplus()){
+            Gdiplus::Graphics g(dc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            Gdiplus::GraphicsPath path(Gdiplus::FillModeAlternate);rounded_path(r,radius,path);
+            Gdiplus::SolidBrush brush(Gdiplus::Color(255,GetRValue(fill),GetGValue(fill),GetBValue(fill)));
+            g.FillPath(&brush,&path);
+            if(border_width>0){
+                Gdiplus::Pen pen(Gdiplus::Color(255,GetRValue(border),GetGValue(border),GetBValue(border)),static_cast<float>(border_width));
+                pen.SetLineJoin(Gdiplus::LineJoinRound);
+                if(dashed){pen.SetDashStyle(Gdiplus::DashStyleDot);pen.SetDashCap(Gdiplus::DashCapRound);}
+                g.DrawPath(&pen,&path);
+            }
+            return;
+        }
+        const auto brush=CreateSolidBrush(fill);const auto pen=CreatePen(dashed?PS_DOT:PS_SOLID,border_width,border);
         const auto old_brush=SelectObject(dc,brush),old_pen=SelectObject(dc,pen);
-        RoundRect(dc,r.left,r.top,r.right,r.bottom,10,10);
+        RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);
+        SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(brush);DeleteObject(pen);
+    }
+    static void round_outline(HDC dc,const RECT& r,int radius,COLORREF border,float stroke_width=2.0f){
+        if(r.right<=r.left||r.bottom<=r.top)return;
+        if(!ensure_gdiplus()){
+            const auto pen=CreatePen(PS_SOLID,1,border);const auto old_pen=SelectObject(dc,pen),old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+            RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);
+            SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(pen);return;
+        }
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+        Gdiplus::GraphicsPath path(Gdiplus::FillModeAlternate);rounded_path(r,radius,path);
+        Gdiplus::Pen pen(Gdiplus::Color(255,GetRValue(border),GetGValue(border),GetBValue(border)),stroke_width);
+        pen.SetLineJoin(Gdiplus::LineJoinRound);
+        g.DrawPath(&pen,&path);
+    }
+    static void ellipse_box(HDC dc,int x,int y,int w,int h,COLORREF fill,COLORREF border,int border_width=1){
+        if(w<=0||h<=0)return;
+        if(ensure_gdiplus()){
+            Gdiplus::Graphics g(dc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            Gdiplus::SolidBrush brush(Gdiplus::Color(255,GetRValue(fill),GetGValue(fill),GetBValue(fill)));
+            g.FillEllipse(&brush,static_cast<float>(x),static_cast<float>(y),static_cast<float>(w),static_cast<float>(h));
+            if(border_width>0){
+                Gdiplus::Pen pen(Gdiplus::Color(255,GetRValue(border),GetGValue(border),GetBValue(border)),static_cast<float>(border_width));
+                g.DrawEllipse(&pen,static_cast<float>(x),static_cast<float>(y),static_cast<float>(w),static_cast<float>(h));
+            }
+            return;
+        }
+        const auto brush=CreateSolidBrush(fill);const auto pen=CreatePen(PS_SOLID,border_width,border);
+        const auto old_brush=SelectObject(dc,brush),old_pen=SelectObject(dc,pen);
+        Ellipse(dc,x,y,x+w,y+h);
+        SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(brush);DeleteObject(pen);
+    }
+    static void ellipse_outline(HDC dc,int x,int y,int w,int h,COLORREF border,float stroke_width=1.0f){
+        if(w<=0||h<=0)return;
+        if(ensure_gdiplus()){
+            Gdiplus::Graphics g(dc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            Gdiplus::Pen pen(Gdiplus::Color(255,GetRValue(border),GetGValue(border),GetBValue(border)),stroke_width);
+            g.DrawEllipse(&pen,static_cast<float>(x),static_cast<float>(y),static_cast<float>(w),static_cast<float>(h));
+            return;
+        }
+        const auto pen=CreatePen(PS_SOLID,1,border);const auto old_pen=SelectObject(dc,pen),old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+        Ellipse(dc,x,y,x+w,y+h);
+        SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(pen);
+    }
+    static void card_box(HDC dc,const RECT& r){round_box(dc,r,16,RGB(24,32,45),RGB(43,57,76),1);}
+    static void checkbox(HDC dc,int x,int y,bool checked,bool enabled=true){
+        const RECT box{x,y+2,x+18,y+20};
+        const COLORREF fill=!enabled?RGB(25,32,43):checked?RGB(74,181,207):RGB(28,37,51);
+        const COLORREF border=!enabled?RGB(48,60,77):checked?RGB(125,222,239):RGB(79,98,124);
+        round_box(dc,box,8,fill,border,1);
+        if(checked){
+            const COLORREF color=enabled?RGB(250,253,255):RGB(130,145,162);
+            if(ensure_gdiplus()){
+                Gdiplus::Graphics g(dc);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+                Gdiplus::Pen pen(Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color)),2.0f);
+                pen.SetStartCap(Gdiplus::LineCapRound);pen.SetEndCap(Gdiplus::LineCapRound);pen.SetLineJoin(Gdiplus::LineJoinRound);
+                const Gdiplus::PointF points[3]{{static_cast<float>(x+4),static_cast<float>(y+11)},{static_cast<float>(x+8),static_cast<float>(y+15)},{static_cast<float>(x+14),static_cast<float>(y+7)}};
+                g.DrawLines(&pen,points,3);
+            }else{
+                const auto pen=CreatePen(PS_SOLID,2,color);
+                const auto old_pen=SelectObject(dc,pen);
+                MoveToEx(dc,x+4,y+11,nullptr);LineTo(dc,x+8,y+15);LineTo(dc,x+14,y+7);
+                SelectObject(dc,old_pen);DeleteObject(pen);
+            }
+        }
+    }
+    static void checkbox_row(HDC dc,int x,int y,const wchar_t* text,bool checked,bool enabled=true){
+        checkbox(dc,x,y,checked,enabled);
+        SetTextColor(dc,enabled?RGB(232,239,246):RGB(112,128,146));
+        label(dc,x+28,y,text);
+        SetTextColor(dc,RGB(232,239,246));
+    }
+    static void button(HDC dc,RECT r,const wchar_t* text,bool selected=false,bool enabled=true,bool radio=false){
+        const COLORREF fill=!enabled?RGB(25,32,43):selected?RGB(29,66,85):RGB(33,43,58);
+        const COLORREF border=!enabled?RGB(46,58,74):selected?RGB(103,210,226):RGB(60,76,98);
+        round_box(dc,r,12,fill,border,selected&&enabled?2:1);
         if(radio){
-            const int x=r.left+20,y=(r.top+r.bottom)/2;
-            Ellipse(dc,x-6,y-6,x+7,y+7);
-            if(selected){const auto dot=CreateSolidBrush(enabled?RGB(101,205,220):RGB(117,133,150));const auto prior=SelectObject(dc,dot);
-                Ellipse(dc,x-3,y-3,x+4,y+4);SelectObject(dc,prior);DeleteObject(dot);}
+            const int cx=r.left+20,cy=(r.top+r.bottom)/2;
+            const COLORREF ring_color=!enabled?RGB(76,90,108):selected?RGB(103,210,226):RGB(112,132,158);
+            if(ensure_gdiplus()){
+                Gdiplus::Graphics g(dc);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+                Gdiplus::Pen ring(Gdiplus::Color(255,GetRValue(ring_color),GetGValue(ring_color),GetBValue(ring_color)),2.0f);
+                g.DrawEllipse(&ring,static_cast<float>(cx-7),static_cast<float>(cy-7),15.0f,15.0f);
+                if(selected){
+                    const COLORREF dot_color=!enabled?RGB(106,122,140):RGB(103,210,226);
+                    Gdiplus::SolidBrush dot(Gdiplus::Color(255,GetRValue(dot_color),GetGValue(dot_color),GetBValue(dot_color)));
+                    g.FillEllipse(&dot,static_cast<float>(cx-3),static_cast<float>(cy-3),7.0f,7.0f);
+                }
+            }else{
+                const auto ring=CreatePen(PS_SOLID,2,ring_color);
+                const auto old_pen=SelectObject(dc,ring),old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+                Ellipse(dc,cx-7,cy-7,cx+8,cy+8);
+                SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(ring);
+                if(selected){
+                    const auto dot=CreateSolidBrush(!enabled?RGB(106,122,140):RGB(103,210,226));
+                    const auto old_brush2=SelectObject(dc,dot),old_pen2=SelectObject(dc,GetStockObject(NULL_PEN));
+                    Ellipse(dc,cx-3,cy-3,cx+4,cy+4);
+                    SelectObject(dc,old_pen2);SelectObject(dc,old_brush2);DeleteObject(dot);
+                }
+            }
             r.left+=22;
         }
-        SetTextColor(dc,enabled?RGB(232,239,246):RGB(117,133,150));
+        SetTextColor(dc,enabled?RGB(232,239,246):RGB(112,128,146));
         DrawTextW(dc,text,-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
-        if(radio&&!enabled){const int x=r.right-13,y=(r.top+r.bottom)/2;Arc(dc,x-4,y-8,x+5,y+2,x-4,y-2,x+5,y-2);Rectangle(dc,x-5,y-2,x+6,y+7);}
-        SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(brush);DeleteObject(pen);
         SetTextColor(dc,RGB(232,239,246));
     }
     static void slider(HDC dc,int y,int amount,bool enabled=true){
-        amount=std::clamp(amount,0,100);RECT track{36,y-2,484,y+3};
-        const auto background=CreateSolidBrush(RGB(61,74,92));FillRect(dc,&track,background);DeleteObject(background);
-        const auto accent=CreateSolidBrush(enabled?RGB(101,205,220):RGB(83,96,110));const int x=36+448*amount/100;
-        RECT fill{36,y-2,x,y+3};FillRect(dc,&fill,accent);
-        RECT knob{x-4,y-7,x+5,y+8};FillRect(dc,&knob,accent);DeleteObject(accent);
+        amount=std::clamp(amount,0,100);
+        const COLORREF accent=enabled?RGB(103,210,226):RGB(80,96,116);
+        round_box(dc,{36,y-4,484,y+5},9,RGB(44,56,73),RGB(56,72,93),1);
+        const int x=36+448*amount/100;
+        if(amount>0){RECT fill{36,y-4,(std::max)(36+9,x),y+5};round_box(dc,fill,9,accent,accent,1);}
+        if(ensure_gdiplus()){
+            Gdiplus::Graphics g(dc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            Gdiplus::SolidBrush shadow(Gdiplus::Color(255,20,28,39));
+            g.FillEllipse(&shadow,static_cast<float>(x-8),static_cast<float>(y-5),16.0f,16.0f);
+            const COLORREF knob_color=enabled?RGB(240,247,252):RGB(137,151,168);
+            Gdiplus::SolidBrush knob(Gdiplus::Color(255,GetRValue(knob_color),GetGValue(knob_color),GetBValue(knob_color)));
+            Gdiplus::Pen ring(Gdiplus::Color(255,GetRValue(accent),GetGValue(accent),GetBValue(accent)),2.0f);
+            g.FillEllipse(&knob,static_cast<float>(x-7),static_cast<float>(y-7),15.0f,15.0f);
+            g.DrawEllipse(&ring,static_cast<float>(x-7),static_cast<float>(y-7),15.0f,15.0f);
+        }else{
+            const auto shadow=CreateSolidBrush(RGB(20,28,39));
+            const auto old_shadow=SelectObject(dc,shadow),old_shadow_pen=SelectObject(dc,GetStockObject(NULL_PEN));
+            Ellipse(dc,x-8,y-5,x+9,y+11);
+            SelectObject(dc,old_shadow_pen);SelectObject(dc,old_shadow);DeleteObject(shadow);
+            const auto knob=CreateSolidBrush(enabled?RGB(240,247,252):RGB(137,151,168));
+            const auto ring=CreatePen(PS_SOLID,2,accent);
+            const auto old_knob=SelectObject(dc,knob),old_ring=SelectObject(dc,ring);
+            Ellipse(dc,x-7,y-7,x+8,y+8);
+            SelectObject(dc,old_knob);SelectObject(dc,old_ring);DeleteObject(knob);DeleteObject(ring);
+        }
     }
 public:
     enum class Page { first_person,shoulder,general,extension
@@ -151,6 +322,7 @@ public:
             v.mecha_camera=defaults.mecha_camera;v.mecha_intensity=defaults.mecha_intensity;
             v.hud_shortcuts=defaults.hud_shortcuts;v.hud_reveal_key=defaults.hud_reveal_key;v.hud_reveal_modifiers=defaults.hud_reveal_modifiers;
             v.hud_hide_key=defaults.hud_hide_key;v.hud_hide_modifiers=defaults.hud_hide_modifiers;
+            v.ui_scale_percent=defaults.ui_scale_percent;
         }else if(page==Page::first_person){
             v.enable_first_person=defaults.enable_first_person;
             v.fov=100;v.shake=100;v.hide_head=true;v.body_follow_camera=true;v.body_follow_mode=0;v.character_facing_view=true;
@@ -186,6 +358,7 @@ public:
         const auto tr=[&](Id id){return wuwa_settings_text::get(id,v.language);};
         RECT area{0,0,hud_map_width,hud_map_height};
         const auto bg=CreateSolidBrush(RGB(21,27,36));FillRect(dc,&area,bg);DeleteObject(bg);
+        round_outline(dc,{1,1,hud_map_width-1,hud_map_height-1},18,RGB(160,177,196),1.0f);
         SetBkMode(dc,TRANSPARENT);
         constexpr std::array<const wchar_t*,6> fonts{L"Microsoft YaHei UI",L"Segoe UI",L"Yu Gothic UI",L"Malgun Gothic",L"Segoe UI",L"Microsoft JhengHei UI"};
         const auto face=fonts[v.language];
@@ -200,58 +373,40 @@ public:
         SetTextColor(dc,RGB(180,196,214));
         RECT close_r{670,12,742,40};DrawTextW(dc,tr(Id::close),-1,&close_r,DT_RIGHT|DT_VCENTER|DT_SINGLELINE);
         // 16:9 virtual game screen (720 x 405).
-        const auto screen_bg=CreateSolidBrush(RGB(15,20,28));
-        const auto screen_pen=CreatePen(PS_SOLID,1,RGB(75,92,112));
-        const auto osb=SelectObject(dc,screen_bg),osp=SelectObject(dc,screen_pen);
-        RoundRect(dc,20,56,740,461,12,12);
+        round_box(dc,{20,56,740,461},12,RGB(15,20,28),RGB(75,92,112),1);
         // Center character silhouette anchor.
-        const auto sil_b=CreateSolidBrush(RGB(28,37,49));
-        const auto sil_p=CreatePen(PS_SOLID,1,RGB(44,56,72));
-        SelectObject(dc,sil_b);SelectObject(dc,sil_p);
-        Ellipse(dc,380-16,204,380+16,236);
-        RoundRect(dc,380-28,240,380+28,274,16,16);
-        SelectObject(dc,osb);SelectObject(dc,osp);
-        DeleteObject(screen_bg);DeleteObject(screen_pen);DeleteObject(sil_b);DeleteObject(sil_p);
+        ellipse_box(dc,380-16,204,32,32,RGB(28,37,49),RGB(44,56,72),1);
+        round_box(dc,{380-28,240,380+28,274},16,RGB(28,37,49),RGB(44,56,72),1);
         SelectObject(dc,body_font?body_font:GetStockObject(DEFAULT_GUI_FONT));
         const std::array<Id,9> parts{Id::hud_minimap,Id::hud_quest,Id::hud_party,Id::hud_role,Id::hud_skills,Id::hud_ping,Id::hud_markers,Id::hud_dialogue,Id::hud_stamina};
         for(int i=0;i<9;++i){
             const bool hidden=i==7?v.plot_clean_ui:i==8?(v.hud_custom_mask&128)!=0:(v.hud_custom_mask&(1<<i))!=0;
             const RECT box=hud_map_item_rect(i);
-            const auto fill=CreateSolidBrush(v.immersive_hud&&hidden?RGB(34,65,83):RGB(26,33,44));
-            const auto border=CreatePen(v.immersive_hud&&hidden?PS_SOLID:PS_DOT,1,v.immersive_hud&&hidden?RGB(101,205,220):RGB(78,94,114));
-            const auto ob=SelectObject(dc,fill),op=SelectObject(dc,border);
-            RoundRect(dc,box.left,box.top,box.right,box.bottom,8,8);
+            const bool highlighted=v.immersive_hud&&hidden;
+            round_box(dc,box,8,highlighted?RGB(34,65,83):RGB(26,33,44),
+                highlighted?RGB(101,205,220):RGB(78,94,114),1,!highlighted);
             if(i==2){
                 // Subtle wheel circle hint inside bottom-left party wheel card.
-                const auto wp=CreatePen(PS_SOLID,1,v.immersive_hud&&hidden?RGB(64,132,148):RGB(48,60,76));
-                const auto owp=SelectObject(dc,wp);const auto owb=SelectObject(dc,GetStockObject(NULL_BRUSH));
                 const int wcx=(box.left+box.right)/2,wcy=(box.top+box.bottom)/2;
-                Ellipse(dc,wcx-34,wcy-34,wcx+34,wcy+34);
-                SelectObject(dc,owp);SelectObject(dc,owb);DeleteObject(wp);
+                ellipse_outline(dc,wcx-34,wcy-34,68,68,highlighted?RGB(64,132,148):RGB(48,60,76),1.0f);
             }else if(i==8){
                 // Yellow (character) + green (vehicle) stamina bar accents.
-                RECT yel{box.left+14,box.bottom-14,(box.left+box.right)/2-3,box.bottom-8};
-                RECT grn{(box.left+box.right)/2+3,box.bottom-14,box.right-14,box.bottom-8};
-                const auto yb=CreateSolidBrush(RGB(235,196,78)),gb=CreateSolidBrush(RGB(92,208,132));
-                FillRect(dc,&yel,yb);FillRect(dc,&grn,gb);DeleteObject(yb);DeleteObject(gb);
+                const RECT yel{box.left+14,box.bottom-14,(box.left+box.right)/2-3,box.bottom-8};
+                const RECT grn{(box.left+box.right)/2+3,box.bottom-14,box.right-14,box.bottom-8};
+                round_box(dc,yel,2,RGB(235,196,78),RGB(235,196,78),1);
+                round_box(dc,grn,2,RGB(92,208,132),RGB(92,208,132),1);
             }
             if(hidden){
-                const auto dot=CreateSolidBrush(v.immersive_hud?RGB(101,205,220):RGB(117,133,150));
-                const auto od=SelectObject(dc,dot);
-                Ellipse(dc,box.right-14,box.top+7,box.right-6,box.top+15);
-                SelectObject(dc,od);DeleteObject(dot);
+                const COLORREF dot_color=v.immersive_hud?RGB(101,205,220):RGB(117,133,150);
+                ellipse_box(dc,box.right-14,box.top+7,8,8,dot_color,dot_color,0);
             }
-            SelectObject(dc,ob);SelectObject(dc,op);DeleteObject(fill);DeleteObject(border);
             RECT tr_box{box.left+6,box.top+4,box.right-6,i==8?box.bottom-18:box.bottom-4};
             SetTextColor(dc,!v.immersive_hud?RGB(104,118,134):hidden?RGB(238,245,252):RGB(156,173,192));
             DrawTextW(dc,tr(parts[i]),-1,&tr_box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
         }
         if(focus>=0&&focus<9){
             RECT ring=hud_map_item_rect(focus);InflateRect(&ring,3,3);
-            const auto pen=CreatePen(PS_SOLID,2,RGB(101,205,220));
-            const auto old_pen=SelectObject(dc,pen);const auto old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
-            RoundRect(dc,ring.left,ring.top,ring.right,ring.bottom,11,11);
-            SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(pen);
+            round_outline(dc,ring,11,RGB(101,205,220),2.0f);
         }
         SelectObject(dc,prior);
         if(title_font)DeleteObject(title_font);if(body_font)DeleteObject(body_font);if(small_font)DeleteObject(small_font);
@@ -261,6 +416,7 @@ public:
     }
     // I reserve two extra footer rows for the gamepad shortcut bindings.
     static constexpr int footer_extra=88,footer_height=174+footer_extra;
+    static constexpr int ui_scale_y=176;
     static int page_height(Page page,bool sensory_open=false,bool eye_advanced_open=false){
         if(page==Page::extension)return 744;
         if(page==Page::general)return hud_layout(store.get()).page_bottom+footer_extra;
@@ -293,8 +449,9 @@ public:
         if(page==Page::extension&&ext_tabs.empty())page=Page::first_person;
         const int canvas_height=page_height(page,sensory_open,eye_advanced_open),controls_footer=canvas_height-footer_height;
         const auto tr=[&](Id id){return wuwa_settings_text::get(id,v.language);};
-        RECT area{0,0,width,canvas_height};const auto background=CreateSolidBrush(RGB(21,27,36));
+        RECT area{0,0,width,canvas_height};const auto background=CreateSolidBrush(RGB(15,20,29));
         FillRect(dc,&area,background);DeleteObject(background);SetBkMode(dc,TRANSPARENT);
+        round_outline(dc,{1,1,width-1,canvas_height-1},18,RGB(160,177,196),1.0f);
         constexpr std::array<const wchar_t*,6> fonts{L"Microsoft YaHei UI",L"Segoe UI",L"Yu Gothic UI",L"Malgun Gothic",L"Segoe UI",L"Microsoft JhengHei UI"};
         const auto face=fonts[v.language];
         const auto font=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
@@ -308,25 +465,12 @@ public:
             const char* raw_title=et.desc.get_tab_title?et.desc.get_tab_title(et.desc.user_data,static_cast<uint32_t>(std::clamp(v.language,0,5))):nullptr;
             const auto ext_w=wuwa_gdi_ext::utf8_to_wide((raw_title&&raw_title[0])?raw_title:"WuWaLive");
             const wuwa_gdi_ext::PanelFonts ext_fonts(v.language);
-            const auto slot_bg=CreateSolidBrush(RGB(14,19,27));
-            const auto slot_border=CreatePen(PS_SOLID,1,RGB(47,59,76));
-            const auto old_b=SelectObject(dc,slot_bg),old_p=SelectObject(dc,slot_border);
-            RoundRect(dc,14,8,358,49,11,11);
-            SelectObject(dc,old_b);SelectObject(dc,old_p);
-            DeleteObject(slot_bg);DeleteObject(slot_border);
+            round_box(dc,{14,8,358,49},11,RGB(14,19,27),RGB(47,59,76),1);
             SelectObject(dc,wuwa_gdi_ext::PanelFonts::usable(ext_fonts.module));
             const wchar_t* module_titles[]{camera_module_title(v.language),ext_w.empty()?L"WuWaLive":ext_w.c_str()};
             for(size_t i=0;i<module_rects.size();++i){
                 const bool selected=(page==Page::extension)==(i==1);
                 button(dc,module_rects[i],module_titles[i],selected);
-                const auto& r=module_rects[i];
-                if(selected){
-                    wuwa_gdi_ext::fill(dc,{r.left+1,r.top+1,r.right-1,r.bottom-1},RGB(21,89,112));
-                    RECT text_bounds{r.left+6,r.top,r.right-6,r.bottom-2};
-                    SetTextColor(dc,RGB(244,251,255));
-                    DrawTextW(dc,module_titles[i],-1,&text_bounds,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
-                    wuwa_gdi_ext::fill(dc,{r.left+5,r.bottom-3,r.right-5,r.bottom-1},RGB(101,205,220));
-                }
             }
             wuwa_gdi_ext::fill(dc,{20,52,500,54},RGB(56,76,94));
             SelectObject(dc,font?font:GetStockObject(DEFAULT_GUI_FONT));
@@ -341,9 +485,9 @@ public:
                 SelectObject(dc,prior);if(font)DeleteObject(font);if(heading)DeleteObject(heading);
                 return;
             }
-            wuwa_gdi_ext::draw_tab(dc,camera_tab_rects[0],tr(Id::general),page==Page::general);
-            wuwa_gdi_ext::draw_tab(dc,camera_tab_rects[1],tr(Id::first_person),page==Page::first_person);
-            wuwa_gdi_ext::draw_tab(dc,camera_tab_rects[2],tr(Id::shoulder),page==Page::shoulder);
+            button(dc,camera_tab_rects[0],tr(Id::general),page==Page::general);
+            button(dc,camera_tab_rects[1],tr(Id::first_person),page==Page::first_person);
+            button(dc,camera_tab_rects[2],tr(Id::shoulder),page==Page::shoulder);
         }else{
             SetTextColor(dc,RGB(239,245,250));label(dc,24,18,tr(Id::title));
             SelectObject(dc,font?font:GetStockObject(DEFAULT_GUI_FONT));
@@ -362,33 +506,30 @@ public:
         button(dc,{386,60,500,102},dev_text(v.language,{L"开发者调控",L"Developer",L"開発者調整",L"개발자 설정",L"Отладка",L"開發者調控"}),page==Page::developer);
         if(page==Page::developer){developer_draw(dc,developer_page,v.language);SelectObject(dc,prior);if(font)DeleteObject(font);if(heading)DeleteObject(heading);return;}
 #endif
-        const auto card=CreateSolidBrush(RGB(27,35,47));
         if(page==Page::general){
-            RECT content{20,116,500,168};FillRect(dc,&content,card);
+            RECT content{20,116,500,220};card_box(dc,content);
             const auto h=hud_layout(v);
-            RECT hud_card{20,180,500,h.combat-12},combat_card{20,h.combat,500,h.combat+140},motion_card{20,h.motion,500,h.motion_bottom},diag_card{20,h.diag,500,h.diag+64};
-            FillRect(dc,&hud_card,card);FillRect(dc,&combat_card,card);FillRect(dc,&motion_card,card);FillRect(dc,&diag_card,card);
+            RECT hud_card{20,232,500,h.combat-12},combat_card{20,h.combat,500,h.combat+140},motion_card{20,h.motion,500,h.motion_bottom},diag_card{20,h.diag,500,h.diag+64};
+            card_box(dc,hud_card);card_box(dc,combat_card);card_box(dc,motion_card);card_box(dc,diag_card);
         }else if(page==Page::shoulder){
             RECT master{20,116,500,170},content{20,116+module_offset,500,516+module_offset},dynamics{20,532+module_offset,500,750+module_offset};
-            FillRect(dc,&master,card);FillRect(dc,&content,card);FillRect(dc,&dynamics,card);
+            card_box(dc,master);card_box(dc,content);card_box(dc,dynamics);
         }else{
             RECT master{20,116,500,170},content{20,116+module_offset,500,sensory_open?sensory_bottom:782+module_offset+eye_adv_bar+eye_adv};
-            FillRect(dc,&master,card);FillRect(dc,&content,card);
+            card_box(dc,master);card_box(dc,content);
         }
-        DeleteObject(card);SetTextColor(dc,RGB(232,239,246));
+        SetTextColor(dc,RGB(232,239,246));
         wchar_t text[160]{};
         if(page==Page::first_person){
             const bool fp=v.enable_first_person;
             const int my=fp?133:122;
-            RECT mbox{34,my+2,52,my+20};DrawFrameControl(dc,&mbox,DFC_BUTTON,DFCS_BUTTONCHECK|(fp?DFCS_CHECKED:0));
-            SetTextColor(dc,RGB(232,239,246));label(dc,62,my,tr(Id::fp_module_title));
+            checkbox_row(dc,34,my,tr(Id::fp_module_title),fp,true);
             if(fp)button(dc,sensory_button,tr(Id::fp_sensory),sensory_open);
             if(!fp){SetTextColor(dc,RGB(149,169,189));RECT mr{34,146,488,166};DrawTextW(dc,tr(Id::fp_module_off_help),-1,&mr,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);}
             if(fp&&sensory_open){
                 const int y=sensory_top;
                 const float ratio=(v.fp_autofocus_dof_strength-.10f)/.90f;
-                RECT box{36,y+2,54,y+20};DrawFrameControl(dc,&box,DFC_BUTTON,DFCS_BUTTONCHECK|(v.fp_autofocus_dof_enabled?DFCS_CHECKED:0));
-                SetTextColor(dc,RGB(232,239,246));label(dc,64,y,tr(Id::fp_autofocus));
+                checkbox_row(dc,36,y,tr(Id::fp_autofocus),v.fp_autofocus_dof_enabled);
                 swprintf_s(text,L"%d%%",static_cast<int>(std::lround(v.fp_autofocus_dof_strength*100.0f)));
                 RECT amount{396,y,484,y+22};
                 DrawTextW(dc,text,-1,&amount,DT_RIGHT|DT_VCENTER|DT_SINGLELINE);
@@ -400,14 +541,10 @@ public:
                 else swprintf_s(text,L"%ls",tr(Id::fp_headbob_off));
                 label(dc,34,y+84,text);
                 slider(dc,y+118,v.fp_headbob_strength,true);
-                RECT audio_box{36,y+140,54,y+158};
-                DrawFrameControl(dc,&audio_box,DFC_BUTTON,DFCS_BUTTONCHECK|(v.fp_listener_at_eye?DFCS_CHECKED:0));
-                label(dc,64,y+138,tr(Id::fp_listener));
+                checkbox_row(dc,36,y+138,tr(Id::fp_listener),v.fp_listener_at_eye);
                 using wuwa_fp_sensory::PaniniState;
                 const bool panini_on=wuwa_fp_sensory::panini_state.load()!=PaniniState::off;
-                RECT panini_box{36,y+176,54,y+194};
-                DrawFrameControl(dc,&panini_box,DFC_BUTTON,DFCS_BUTTONCHECK|(panini_on?DFCS_CHECKED:0));
-                SetTextColor(dc,RGB(232,239,246));label(dc,64,y+174,tr(Id::fp_distortion));
+                checkbox_row(dc,36,y+174,tr(Id::fp_distortion),panini_on);
                 swprintf_s(text,L"%.2f",v.fp_panini_strength);
                 RECT panini_amount{396,y+174,484,y+196};
                 SetTextColor(dc,panini_on?RGB(232,239,246):RGB(117,133,150));
@@ -421,8 +558,7 @@ public:
             const int o=module_offset;
             SetTextColor(dc,fp?RGB(232,239,246):RGB(117,133,150));
             label(dc,34,130+o,tr(Id::head_display));
-            RECT dot_box{316,132+o,334,150+o};DrawFrameControl(dc,&dot_box,DFC_BUTTON,DFCS_BUTTONCHECK|(v.dot_crosshair?DFCS_CHECKED:0)|(fp?0:DFCS_INACTIVE));
-            label(dc,344,130+o,tr(Id::dot_crosshair));
+            checkbox_row(dc,316,130+o,tr(Id::dot_crosshair),v.dot_crosshair,fp);
             button(dc,{34,154+o,254,190+o},tr(v.hide_head?Id::hide_on:Id::hide_off),v.hide_head,fp);
             button(dc,{264,154+o,486,190+o},tr(v.hide_hair?Id::hair_on:Id::hair_off),v.hide_hair,fp);
             SetTextColor(dc,fp?RGB(232,239,246):RGB(117,133,150));
@@ -475,10 +611,10 @@ public:
             button(dc,{342,552+o+body_off,486,588+o+body_off},tr(Id::full),mode==2,fp,true);
             SetTextColor(dc,RGB(149,169,189));label(dc,34,600+o+body_off,tr(mode==0?Id::stable_help:mode==1?Id::follow_help:Id::full_help));SetTextColor(dc,fp?RGB(232,239,246):RGB(117,133,150));
             if(mode!=2){
-                RECT box1{34,636+o+body_off,52,654+o+body_off};DrawFrameControl(dc,&box1,DFC_BUTTON,DFCS_BUTTONCHECK|(v.action_compensation?DFCS_CHECKED:0)|(fp&&v.hide_head?0:DFCS_INACTIVE));
-                SetTextColor(dc,fp&&v.hide_head?RGB(232,239,246):RGB(117,133,150));label(dc,62,634+o+body_off,tr(Id::idle_compensation));
-                RECT box2{264,636+o+body_off,282,654+o+body_off};DrawFrameControl(dc,&box2,DFC_BUTTON,DFCS_BUTTONCHECK|(v.attack_compensation?DFCS_CHECKED:0)|(fp&&v.hide_head?0:DFCS_INACTIVE));
-                label(dc,292,634+o+body_off,tr(Id::attack_compensation));SetTextColor(dc,fp?RGB(232,239,246):RGB(117,133,150));
+                checkbox(dc,34,634+o+body_off,v.action_compensation,fp&&v.hide_head);
+                SetTextColor(dc,fp&&v.hide_head?RGB(232,239,246):RGB(112,128,146));label(dc,62,634+o+body_off,tr(Id::idle_compensation));
+                checkbox(dc,264,634+o+body_off,v.attack_compensation,fp&&v.hide_head);
+                SetTextColor(dc,fp&&v.hide_head?RGB(232,239,246):RGB(112,128,146));label(dc,292,634+o+body_off,tr(Id::attack_compensation));SetTextColor(dc,fp?RGB(232,239,246):RGB(117,133,150));
             }
             if(mode==1){
                 const int smoothing_y=676+o+body_off,amount_y=720+o+body_off;
@@ -493,8 +629,7 @@ public:
         }else if(page==Page::shoulder){
             const bool sh=v.enable_shoulder;
             const int my=sh?133:122;
-            RECT mbox{34,my+2,52,my+20};DrawFrameControl(dc,&mbox,DFC_BUTTON,DFCS_BUTTONCHECK|(sh?DFCS_CHECKED:0));
-            SetTextColor(dc,RGB(232,239,246));label(dc,62,my,tr(Id::shoulder_module_title));
+            checkbox_row(dc,34,my,tr(Id::shoulder_module_title),sh,true);
             if(!sh){SetTextColor(dc,RGB(149,169,189));RECT mr{34,146,488,166};DrawTextW(dc,tr(Id::shoulder_module_off_help),-1,&mr,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);}
             const int o=module_offset;
             SetTextColor(dc,sh?RGB(232,239,246):RGB(117,133,150));
@@ -502,9 +637,7 @@ public:
             button(dc,{34,158+o,178,202+o},tr(Id::left),!v.shoulder_center&&!v.shoulder_right,sh,true);
             button(dc,{188,158+o,332,202+o},tr(Id::center),v.shoulder_center,sh,true);
             button(dc,{342,158+o,486,202+o},tr(Id::right),!v.shoulder_center&&v.shoulder_right,sh,true);
-            const auto check=[&](int y,Id id,bool value){RECT box{34,y+2,52,y+20};
-                DrawFrameControl(dc,&box,DFC_BUTTON,DFCS_BUTTONCHECK|(value?DFCS_CHECKED:0)|(sh?0:DFCS_INACTIVE));
-                SetTextColor(dc,sh?RGB(232,239,246):RGB(117,133,150));label(dc,62,y,tr(id));};
+            const auto check=[&](int y,Id id,bool value){checkbox_row(dc,34,y,tr(id),value,sh);};
             SetTextColor(dc,sh?RGB(232,239,246):RGB(117,133,150));
             swprintf_s(text,tr(Id::shoulder_distance),v.shoulder_distance_cm?v.shoulder_distance_cm:200);
             label(dc,36,234+o,text);slider(dc,264+o,((v.shoulder_distance_cm?v.shoulder_distance_cm:200)-110)*100/190,sh);
@@ -533,18 +666,20 @@ public:
             label(dc,34,130,tr(Id::language));
             const std::wstring language=std::wstring(languages[v.language])+L"  ▾";
             button(dc,{288,122,486,158},language.c_str(),languages_open);
-            const auto check=[&](int x,int y,Id id,bool value,bool enabled=true){RECT box{x,y+2,x+18,y+20};
-                DrawFrameControl(dc,&box,DFC_BUTTON,DFCS_BUTTONCHECK|(value?DFCS_CHECKED:0)|(enabled?0:DFCS_INACTIVE));
-                SetTextColor(dc,enabled?RGB(232,239,246):RGB(117,133,150));label(dc,x+28,y,tr(id));SetTextColor(dc,RGB(232,239,246));};
-            label(dc,34,196,tr(Id::hud));check(368,196,Id::hud_enable,v.immersive_hud);
+            SetTextColor(dc,RGB(232,239,246));
+            swprintf_s(text,tr(Id::ui_scale),v.ui_scale_percent);label(dc,34,ui_scale_y,text);
+            button(dc,{386,ui_scale_y-6,430,ui_scale_y+28},L"−",false,v.ui_scale_percent>75);
+            button(dc,{440,ui_scale_y-6,486,ui_scale_y+28},L"+",false,v.ui_scale_percent<250);
+            const auto check=[&](int x,int y,Id id,bool value,bool enabled=true){checkbox_row(dc,x,y,tr(id),value,enabled);};
+            label(dc,34,248,tr(Id::hud));check(368,248,Id::hud_enable,v.immersive_hud);
             const auto h=hud_layout(v);
-            button(dc,{34,228,254,264},tr(Id::hud_always),!v.hud_auto_hide,v.immersive_hud,true);
-            button(dc,{266,228,486,264},tr(Id::hud_outcombat),v.hud_auto_hide,v.immersive_hud,true);
+            button(dc,{34,280,254,316},tr(Id::hud_always),!v.hud_auto_hide,v.immersive_hud,true);
+            button(dc,{266,280,486,316},tr(Id::hud_outcombat),v.hud_auto_hide,v.immersive_hud,true);
             if(v.hud_auto_hide){
                 SetTextColor(dc,v.immersive_hud?RGB(232,239,246):RGB(117,133,150));
-                swprintf_s(text,tr(Id::hud_delay),v.hud_hide_delay);label(dc,34,282,text);
-                button(dc,{386,274,432,310},L"−",false,v.immersive_hud&&v.hud_hide_delay>1);
-                button(dc,{440,274,486,310},L"+",false,v.immersive_hud&&v.hud_hide_delay<30);
+                swprintf_s(text,tr(Id::hud_delay),v.hud_hide_delay);label(dc,34,334,text);
+                button(dc,{386,326,432,362},L"−",false,v.immersive_hud&&v.hud_hide_delay>1);
+                button(dc,{440,326,486,362},L"+",false,v.immersive_hud&&v.hud_hide_delay<30);
             }
             SetTextColor(dc,RGB(232,239,246));label(dc,34,h.mode-24,tr(Id::hud_scope));
             const std::array<Id,4> levels{Id::hud_none,Id::hud_partial,Id::hud_all,Id::hud_custom};
@@ -757,6 +892,7 @@ private:
         add(static_cast<uint64_t>(v.hud_hide_key));add(v.hud_hide_modifiers);
         add(wuwa_panel_pad::playstation.load());
         add(v.hud_auto_hide);
+        add(v.ui_scale_percent);
         add(v.hud_hide_mode);add(v.hud_hide_guidance);add(v.hud_custom_mask);add(v.eye_height);add(v.eye_custom_offset);add(static_cast<uint64_t>(v.eye_forward_tenths_cm+100));add(static_cast<uint64_t>(v.eye_vertical_tenths_cm+100));add(eye_advanced_open_);add(v.hide_hair);add(v.dot_crosshair);
         add(v.plot_clean_ui);
         add(v.free_look);
@@ -804,7 +940,13 @@ private:
     void invalidate(){invalidate(fingerprint());}
     void paint(){
         PAINTSTRUCT ps{};const auto target=BeginPaint(window_,&ps);RECT client{};GetClientRect(window_,&client);
-        const auto buffer=CreateCompatibleDC(target);const auto bitmap=CreateCompatibleBitmap(target,client.right,client.bottom);
+        const auto buffer=CreateCompatibleDC(target);
+        HBITMAP bitmap=nullptr;
+        if(buffer&&client.right>0&&client.bottom>0){
+            BITMAPINFO header{};header.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);header.bmiHeader.biWidth=client.right;header.bmiHeader.biHeight=-client.bottom;
+            header.bmiHeader.biPlanes=1;header.bmiHeader.biBitCount=32;header.bmiHeader.biCompression=BI_RGB;
+            void* pixels=nullptr;bitmap=CreateDIBSection(buffer,&header,DIB_RGB_COLORS,&pixels,nullptr,0);
+        }
         if(buffer&&bitmap){
             const auto prior=SelectObject(buffer,bitmap);const int saved=SaveDC(buffer);
             SetGraphicsMode(buffer,GM_ADVANCED);const XFORM scale{float(client.right)/width,0,0,float(client.bottom)/page_height(page_,sensory_open_,eye_advanced_open_),0,0};
@@ -1033,6 +1175,12 @@ private:
                 else if(contains({342,158+o,486,202+o},x,y)){v.shoulder_right=true;v.shoulder_center=false;if(!v.shoulder_lateral_cm)v.shoulder_lateral_cm=40;changed=true;}
             }
         }else if(page_==Page::general){
+            if(contains({386,ui_scale_y-6,430,ui_scale_y+28},x,y)||contains({440,ui_scale_y-6,486,ui_scale_y+28},x,y)){
+                if(contains({386,ui_scale_y-6,430,ui_scale_y+28},x,y)&&v.ui_scale_percent>75)v.ui_scale_percent-=5;
+                else if(contains({440,ui_scale_y-6,486,ui_scale_y+28},x,y)&&v.ui_scale_percent<250)v.ui_scale_percent+=5;
+                else return;
+                store.set(v);dirty_=true;invalidate();return;
+            }
             const auto h=hud_layout(v);
             bool combat_hit=false;
             for(int i=0;i<4;++i){
@@ -1047,12 +1195,12 @@ private:
             else if(contains({34,h.mecha_row-4,486,h.mecha_row+24},x,y)){v.mecha_camera=!v.mecha_camera;changed=true;}
             else if(v.mecha_camera&&contains({32,h.mecha_sub+18,488,h.mecha_sub+42},x,y))drag_=19;
             else if(contains({340,h.diag+14,486,h.diag+50},x,y)){toggle_diag_window();return;}
-            else if(contains({366,188,486,218},x,y)){v.immersive_hud=!v.immersive_hud;changed=true;}
+            else if(contains({366,240,486,270},x,y)){v.immersive_hud=!v.immersive_hud;changed=true;}
             else if(v.immersive_hud){
-                if(contains({34,228,254,264},x,y)){v.hud_auto_hide=false;changed=true;}
-                else if(contains({266,228,486,264},x,y)){v.hud_auto_hide=true;changed=true;}
-                else if(v.hud_auto_hide&&contains({386,274,432,310},x,y)&&v.hud_hide_delay>1){--v.hud_hide_delay;changed=true;}
-                else if(v.hud_auto_hide&&contains({440,274,486,310},x,y)&&v.hud_hide_delay<30){++v.hud_hide_delay;changed=true;}
+                if(contains({34,280,254,316},x,y)){v.hud_auto_hide=false;changed=true;}
+                else if(contains({266,280,486,316},x,y)){v.hud_auto_hide=true;changed=true;}
+                else if(v.hud_auto_hide&&contains({386,326,432,362},x,y)&&v.hud_hide_delay>1){--v.hud_hide_delay;changed=true;}
+                else if(v.hud_auto_hide&&contains({440,326,486,362},x,y)&&v.hud_hide_delay<30){++v.hud_hide_delay;changed=true;}
                 else{
                     for(int i=0;i<4;++i)if(contains({34+i*116,h.mode,138+i*116,h.mode+36},x,y)){v.hud_hide_mode=i;if(i!=3)close_hud_map();changed=true;}
                     if(v.hud_hide_mode==3&&contains({34,h.items,486,h.items+40},x,y)){toggle_hud_map();return;}
@@ -1088,15 +1236,35 @@ private:
         if(!hud_map_window_||!owner_)return;
         RECT owner{},panel_r{};if(!GetWindowRect(owner_,&owner))return;
         MONITORINFO info{sizeof(info)};const bool bounded=GetMonitorInfoW(MonitorFromWindow(owner_,MONITOR_DEFAULTTONEAREST),&info)!=FALSE;
-        const int w=bounded?(std::min)(hud_map_width,static_cast<int>(info.rcWork.right-info.rcWork.left)):hud_map_width;
-        const int h=bounded?(std::min)(hud_map_height,static_cast<int>(info.rcWork.bottom-info.rcWork.top)):hud_map_height;
+        float scale=static_cast<float>(std::clamp(store.get().ui_scale_percent,75,250))/100.0f;
+        if(bounded){
+            const int max_w=static_cast<int>(info.rcWork.right-info.rcWork.left),max_h=static_cast<int>(info.rcWork.bottom-info.rcWork.top);
+            scale=(std::min)(scale,(std::min)(static_cast<float>(max_w)/hud_map_width,static_cast<float>(max_h)/hud_map_height));
+        }
+        const int w=(std::max)(1,static_cast<int>(std::lround(hud_map_width*scale)));
+        const int h=(std::max)(1,static_cast<int>(std::lround(hud_map_height*scale)));
         LONG x=(owner.left+owner.right-w)/2,y=(owner.top+owner.bottom-h)/2;
         if(window_&&GetWindowRect(window_,&panel_r)){
             if(!bounded||panel_r.left-w-12>=info.rcWork.left){x=panel_r.left-w-12;y=panel_r.top+80;}
             else if(panel_r.right+12+w<=info.rcWork.right){x=panel_r.right+12;y=panel_r.top+80;}
         }
         if(bounded){x=std::clamp(x,info.rcWork.left,info.rcWork.right-w);y=std::clamp(y,info.rcWork.top,info.rcWork.bottom-h);}
+        RECT current{};
+        if(GetWindowRect(hud_map_window_,&current)&&current.left==x&&current.top==y&&current.right-current.left==w&&current.bottom-current.top==h){
+            apply_hud_map_region();return;
+        }
         SetWindowPos(hud_map_window_,HWND_TOPMOST,x,y,w,h,SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+        apply_hud_map_region();
+    }
+    void apply_hud_map_region(){
+        if(!hud_map_window_)return;
+        RECT wr{};if(!GetWindowRect(hud_map_window_,&wr))return;
+        const int ww=wr.right-wr.left,hh=wr.bottom-wr.top;
+        if(ww<=0||hh<=0||(ww==hud_map_round_w_&&hh==hud_map_round_h_))return;
+        const int radius=std::clamp(static_cast<int>(std::lround(18.0f*static_cast<float>(ww)/hud_map_width)),10,48);
+        const HRGN region=CreateRoundRectRgn(0,0,ww+1,hh+1,radius,radius);
+        if(!region)return;
+        if(SetWindowRgn(hud_map_window_,region,TRUE)){hud_map_round_w_=ww;hud_map_round_h_=hh;}else DeleteObject(region);
     }
     void open_hud_map(){
         if(!window_||!owner_)return;
@@ -1104,9 +1272,10 @@ private:
             WNDCLASSW wc{};wc.lpfnWndProc=&hud_map_procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=hud_map_class;
             if(!RegisterClassW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return;
             hud_map_window_=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,hud_map_class,
-                wuwa_settings_text::get(wuwa_settings_text::Id::hud_map_title,store.get().language),WS_POPUP|WS_BORDER,
+                wuwa_settings_text::get(wuwa_settings_text::Id::hud_map_title,store.get().language),WS_POPUP,
                 0,0,hud_map_width,hud_map_height,owner_,nullptr,wc.hInstance,this);
             if(!hud_map_window_)return;
+            hud_map_round_w_=hud_map_round_h_=0;
         }
         SetWindowTextW(hud_map_window_,wuwa_settings_text::get(wuwa_settings_text::Id::hud_map_title,store.get().language));
         hud_map_focus_=0;
@@ -1152,14 +1321,29 @@ private:
     void paint_hud_map(){
         PAINTSTRUCT ps{};const auto dc=BeginPaint(hud_map_window_,&ps);
         RECT client{};GetClientRect(hud_map_window_,&client);
-        const auto mem=CreateCompatibleDC(dc);const auto bmp=CreateCompatibleBitmap(dc,hud_map_width,hud_map_height);
-        if(mem&&bmp){
-            const auto prev=SelectObject(mem,bmp);draw_hud_map(mem,hud_map_focus_);
-            SetStretchBltMode(dc,HALFTONE);
-            StretchBlt(dc,0,0,client.right,client.bottom,mem,0,0,hud_map_width,hud_map_height,SRCCOPY);
-            SelectObject(mem,prev);
-        }else draw_hud_map(dc,hud_map_focus_);
-        if(bmp)DeleteObject(bmp);if(mem)DeleteDC(mem);
+        const int cw=client.right,ch=client.bottom;
+        bool painted=false;
+        if(dc&&cw>0&&ch>0){
+            const auto mem=CreateCompatibleDC(dc);
+            BITMAPINFO header{};header.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);header.bmiHeader.biWidth=cw;header.bmiHeader.biHeight=-ch;
+            header.bmiHeader.biPlanes=1;header.bmiHeader.biBitCount=32;header.bmiHeader.biCompression=BI_RGB;
+            void* pixels=nullptr;
+            const auto bmp=mem?CreateDIBSection(mem,&header,DIB_RGB_COLORS,&pixels,nullptr,0):nullptr;
+            if(mem&&bmp){
+                const auto prev=SelectObject(mem,bmp);
+                const int saved=SaveDC(mem);
+                SetGraphicsMode(mem,GM_ADVANCED);
+                const XFORM scale{static_cast<float>(cw)/hud_map_width,0,0,static_cast<float>(ch)/hud_map_height,0,0};
+                SetWorldTransform(mem,&scale);
+                draw_hud_map(mem,hud_map_focus_);
+                RestoreDC(mem,saved);
+                BitBlt(dc,0,0,cw,ch,mem,0,0,SRCCOPY);
+                SelectObject(mem,prev);
+                painted=true;
+            }
+            if(bmp)DeleteObject(bmp);if(mem)DeleteDC(mem);
+        }
+        if(!painted)draw_hud_map(dc,hud_map_focus_);
         EndPaint(hud_map_window_,&ps);
     }
     static LRESULT CALLBACK hud_map_procedure(HWND h,UINT msg,WPARAM key,LPARAM data){
@@ -1191,14 +1375,21 @@ private:
         if(!diag_window_||!owner_)return;
         RECT owner{},panel_r{};if(!GetWindowRect(owner_,&owner))return;
         MONITORINFO info{sizeof(info)};const bool bounded=GetMonitorInfoW(MonitorFromWindow(owner_,MONITOR_DEFAULTTONEAREST),&info)!=FALSE;
-        const int w=bounded?(std::min)(diag_width,static_cast<int>(info.rcWork.right-info.rcWork.left)):diag_width;
-        const int h=bounded?(std::min)(diag_height,static_cast<int>(info.rcWork.bottom-info.rcWork.top)):diag_height;
+        float scale=static_cast<float>(std::clamp(store.get().ui_scale_percent,75,250))/100.0f;
+        if(bounded){
+            const int max_w=static_cast<int>(info.rcWork.right-info.rcWork.left),max_h=static_cast<int>(info.rcWork.bottom-info.rcWork.top);
+            scale=(std::min)(scale,(std::min)(static_cast<float>(max_w)/diag_width,static_cast<float>(max_h)/diag_height));
+        }
+        const int w=(std::max)(1,static_cast<int>(std::lround(diag_width*scale)));
+        const int h=(std::max)(1,static_cast<int>(std::lround(diag_height*scale)));
         LONG x=(owner.left+owner.right-w)/2,y=(owner.top+owner.bottom-h)/2;
         if(window_&&GetWindowRect(window_,&panel_r)){
             if(!bounded||panel_r.right+12+w<=info.rcWork.right){x=panel_r.right+12;y=panel_r.top+80;}
             else if(panel_r.left-w-12>=info.rcWork.left){x=panel_r.left-w-12;y=panel_r.top+80;}
         }
         if(bounded){x=std::clamp(x,info.rcWork.left,info.rcWork.right-w);y=std::clamp(y,info.rcWork.top,info.rcWork.bottom-h);}
+        RECT current{};
+        if(GetWindowRect(diag_window_,&current)&&current.left==x&&current.top==y&&current.right-current.left==w&&current.bottom-current.top==h)return;
         SetWindowPos(diag_window_,HWND_TOPMOST,x,y,w,h,SWP_NOACTIVATE|SWP_NOOWNERZORDER);
     }
     void open_diag_window(){
@@ -1347,13 +1538,15 @@ private:
         if(page_==Page::general){
             const auto h=hud_layout(v);
             button(FocusId::LanguageButton,{288,122,486,158});
-            button(FocusId::HudEnabled,{34,188,486,220});
+            if(v.ui_scale_percent>75)button(FocusId::UiScaleMinus,{386,ui_scale_y-6,430,ui_scale_y+28});
+            if(v.ui_scale_percent<250)button(FocusId::UiScalePlus,{440,ui_scale_y-6,486,ui_scale_y+28});
+            button(FocusId::HudEnabled,{34,240,486,272});
             if(v.immersive_hud){
-                button(FocusId::HudAlways,{34,228,254,264});
-                button(FocusId::HudOutCombat,{266,228,486,264});
+                button(FocusId::HudAlways,{34,280,254,316});
+                button(FocusId::HudOutCombat,{266,280,486,316});
                 if(v.hud_auto_hide){
-                    button(FocusId::HudDelayMinus,{386,274,432,310});
-                    button(FocusId::HudDelayPlus,{440,274,486,310});
+                    button(FocusId::HudDelayMinus,{386,326,432,362});
+                    button(FocusId::HudDelayPlus,{440,326,486,362});
                 }
                 const FocusId scopes[]{FocusId::HudScopeNone,FocusId::HudScopePartial,FocusId::HudScopeAll,FocusId::HudScopeCustom};
                 for(int i=0;i<4;++i)button(scopes[i],{34+i*116,h.mode,34+i*116+104,h.mode+36});
@@ -1625,11 +1818,7 @@ private:
         const auto* current=focused_target(targets);
         if(!current)return;
         RECT r=current->rect;InflateRect(&r,3,3);
-        const auto pen=CreatePen(PS_SOLID,2,RGB(101,205,220));
-        const auto old_pen=SelectObject(dc,pen);
-        const auto old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
-        RoundRect(dc,r.left,r.top,r.right,r.bottom,12,12);
-        SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(pen);
+        round_outline(dc,r,12,RGB(101,205,220),2.0f);
     }
 public:
     void gamepad_reset(){
@@ -1744,20 +1933,42 @@ private:
         if(msg==WM_CLOSE){self->close();return 0;}
         return DefWindowProcW(h,msg,key,data);
     }
+    void apply_rounded_region(){
+        if(!window_)return;
+        RECT wr{};if(!GetWindowRect(window_,&wr))return;
+        const int ww=wr.right-wr.left,hh=wr.bottom-wr.top;
+        const int logical=page_height(page_,sensory_open_,eye_advanced_open_);
+        if(ww<=0||hh<=0||logical<=0||(ww==rounded_w_&&hh==rounded_h_&&logical==rounded_logical_h_))return;
+        const int rx=std::clamp(static_cast<int>(std::lround(18.0f*static_cast<float>(ww)/width)),10,48);
+        const int ry=std::clamp(static_cast<int>(std::lround(18.0f*static_cast<float>(hh)/logical)),10,48);
+        const HRGN region=CreateRoundRectRgn(0,0,ww+1,hh+1,rx,ry);
+        if(!region)return;
+        if(SetWindowRgn(window_,region,TRUE)){rounded_w_=ww;rounded_h_=hh;rounded_logical_h_=logical;}else DeleteObject(region);
+    }
     void position(){
         RECT owner{},current{};if(!GetWindowRect(owner_,&owner))return;
         MONITORINFO info{sizeof(info)};const bool bounded=GetMonitorInfoW(MonitorFromWindow(owner_,MONITOR_DEFAULTTONEAREST),&info)!=FALSE;
-        const int w=bounded?(std::min)(width,static_cast<int>(info.rcWork.right-info.rcWork.left)):width;
+        float scale=static_cast<float>(std::clamp(store.get().ui_scale_percent,75,250))/100.0f;
         const int logical=page_height(page_,sensory_open_,eye_advanced_open_);
-        const int h=bounded?(std::min)(logical,static_cast<int>(info.rcWork.bottom-info.rcWork.top)):logical;
+        if(bounded){
+            const int max_w=static_cast<int>(info.rcWork.right-info.rcWork.left),max_h=static_cast<int>(info.rcWork.bottom-info.rcWork.top);
+            scale=(std::min)(scale,(std::min)(static_cast<float>(max_w)/width,static_cast<float>(max_h)/logical));
+        }
+        const int w=(std::max)(1,static_cast<int>(std::lround(width*scale)));
+        const int h=(std::max)(1,static_cast<int>(std::lround(logical*scale)));
         const LONG desired_x=positioned_?owner.left+owner_offset_.x:owner.right-w-24;
         const LONG desired_y=positioned_?owner.top+owner_offset_.y:owner.top+56;
         const int x=bounded?std::clamp(desired_x,info.rcWork.left,info.rcWork.right-w):desired_x;
         const int y=bounded?std::clamp(desired_y,info.rcWork.top,info.rcWork.bottom-h):desired_y;
         owner_offset_={x-owner.left,y-owner.top};positioned_=true;
         const bool topmost=(GetWindowLongPtrW(window_,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;
-        if(topmost&&GetWindowRect(window_,&current)&&current.left==x&&current.top==y&&current.right-current.left==w&&current.bottom-current.top==h)return;
-        SetWindowPos(window_,HWND_TOPMOST,x,y,w,h,SWP_NOACTIVATE|SWP_NOOWNERZORDER|(topmost?SWP_NOZORDER:0));++layout_changes;
+        if(topmost&&GetWindowRect(window_,&current)&&current.left==x&&current.top==y&&current.right-current.left==w&&current.bottom-current.top==h){
+            apply_rounded_region();
+        }else{
+            SetWindowPos(window_,HWND_TOPMOST,x,y,w,h,SWP_NOACTIVATE|SWP_NOOWNERZORDER|(topmost?SWP_NOZORDER:0));++layout_changes;apply_rounded_region();
+        }
+        if(hud_map_window_&&IsWindowVisible(hud_map_window_))position_hud_map();
+        if(diag_window_&&IsWindowVisible(diag_window_))position_diag_window();
     }
 public:
 #ifdef WUWA_SIDE_FIXTURE
@@ -1834,8 +2045,9 @@ public:
         if(!window_){
             WNDCLASSW wc{};wc.lpfnWndProc=&procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=class_name;
             if(!RegisterClassW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS){last_open_failure="PANEL_CLASS_FAILED";return false;}
-            if(!CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,class_name,wuwa_settings_text::get(wuwa_settings_text::Id::title,store.get().language),WS_POPUP|WS_BORDER,
+            if(!CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,class_name,wuwa_settings_text::get(wuwa_settings_text::Id::title,store.get().language),WS_POPUP,
                 0,0,width,height,owner,nullptr,wc.hInstance,this)){last_open_failure="PANEL_CREATE_FAILED";return false;}
+            rounded_w_=rounded_h_=rounded_logical_h_=0;
         }
         position();
         if(!wuwa_panel_cursor::control.acquire(owner_,window_)){

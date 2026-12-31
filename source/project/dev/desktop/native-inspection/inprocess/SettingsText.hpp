@@ -18,7 +18,7 @@ enum class Id {
     shoulder_idle_cinema,shoulder_idle_delay_short,fp_sensory,fp_autofocus,eye_advanced,eye_forward_cm,eye_vertical_cm,
     combat_off,combat_fp_shoulder,combat_fp_orig,combat_all_orig,
     combat_help_0,combat_help_1,combat_help_2,combat_help_3,
-    fp_headbob,fp_headbob_off,fp_autofocus_help,diag_log_hint,fp_listener,fp_distortion,fp_distortion_help,panini_paused,panini_checking,body_adaptive,body_adaptive_help,diag_mask,hud_shortcuts,hud_shortcut_reveal,hud_shortcut_hide,hud_shortcut_help,ps_camera,ps_hud,ps_nav,xb_camera,xb_nav,xb_hud,count
+    fp_headbob,fp_headbob_off,fp_autofocus_help,diag_log_hint,fp_listener,fp_distortion,fp_distortion_help,panini_paused,panini_checking,body_adaptive,body_adaptive_help,diag_mask,hud_shortcuts,hud_shortcut_reveal,hud_shortcut_hide,hud_shortcut_help,ps_camera,ps_hud,ps_nav,xb_camera,xb_nav,xb_hud,ui_scale,count
 };
 inline constexpr std::array<std::array<const wchar_t*,3>,static_cast<size_t>(Id::count)> entries{{
     {L"相机设置 · V1.3.5",L"Camera settings · V1.3.5",L"カメラ設定・V1.3.5"},
@@ -220,6 +220,7 @@ inline constexpr std::array<std::array<const wchar_t*,3>,static_cast<size_t>(Id:
     {L"LB + LS　短按切视角，长按 0.6 秒打开设置",L"LB + LS   Tap to cycle, hold 0.6s for settings",L"LB + LS　短押しで視点切替、0.6秒長押しで設定"},
     {L"LB/RB 切页　方向键移动　A 确认　B 返回",L"LB/RB tabs   D-pad move   A select   B back",L"LB/RB タブ　方向キー 移動　A 決定　B 戻る"},
     {L"LB + RS　短按显示 5 秒，长按 0.6 秒切换全部隐藏",L"LB + RS   Tap: show 5s, hold 0.6s: toggle hide all",L"LB + RS　短押しで5秒表示、0.6秒長押しで全非表示切替"},
+    {L"界面显示比例：%d%%",L"Panel scale: %d%%",L"パネル表示倍率：%d%%"},
 }};
 inline const wchar_t* diagnostic_zh(std::string_view code){
     if(code=="RUNTIME_IDENTITY_MISMATCH")return L"运行库版本未通过校验";
@@ -455,6 +456,7 @@ inline const wchar_t* get(Id id,int language){
     case Id::xb_camera: return std::array{L"LB + LS   짧게 시점 전환, 0.6초 길게 설정",L"LB + LS   Смена вида, удержание 0,6 с — настройки",L"LB + LS　短按切視角，長按 0.6 秒開啟設定"}[index];
     case Id::xb_nav: return std::array{L"LB/RB 탭   방향키 이동   A 확인   B 뒤로",L"LB/RB вкладки   Крестовина   A выбор   B назад",L"LB/RB 切頁　方向鍵移動　A 確認　B 返回"}[index];
     case Id::xb_hud: return std::array{L"LB + RS   짧게 5초 표시, 0.6초 길게 전체 숨김 전환",L"LB + RS   Показать на 5 с, 0,6 с — скрыть/вернуть",L"LB + RS　短按顯示 5 秒，長按 0.6 秒切換全部隱藏"}[index];
+    case Id::ui_scale: return std::array{L"패널 표시 배율: %d%%",L"Масштаб панели: %d%%",L"介面顯示比例：%d%%"}[index];
     case Id::dynamic_fov: return std::array{L"다이내믹 FOV",L"Динамический FOV",L"動態 FOV"}[index];
     case Id::dynamic_fov_help: return std::array{L"전투 시 시야 확대 · 질주 시 속도감 강화",L"Шире обзор в бою; эффект скорости при беге",L"戰鬥時擴大視野，持續衝刺時增強速度感"}[index];
     case Id::dynamic_fov_scope: return std::array{L"어깨 너머 전용 · 부드럽게 변화, 끄면 복원",L"Только через плечо; плавный переход, выкл. — сброс",L"僅影響越肩視角；平緩變化，關閉後恢復"}[index];
