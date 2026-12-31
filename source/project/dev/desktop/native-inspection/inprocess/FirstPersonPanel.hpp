@@ -92,15 +92,15 @@ class Panel {
         int shortcut,reveal_row,hide_row,shortcut_hint;
     };
     static HudLayout hud_layout(const Values& v){
-        const int mode=(v.hud_auto_hide?342:298)+52;
+        const int mode=(v.hud_auto_hide?342:298)+110;
         const int scale=mode+(v.hud_hide_mode==3?112:88);
         const int shortcut=scale+52;
         const int reveal_row=shortcut+32;
         const int hide_row=reveal_row+40;
         const int shortcut_hint=hide_row+40;
-        const int shortcut_bottom=v.hud_shortcuts?shortcut_hint+22:shortcut+26;
+        const int shortcut_bottom=v.hud_shortcuts?shortcut_hint+84:shortcut+26;
         const int combat=shortcut_bottom+16;
-        const int motion=combat+150;
+        const int motion=combat+220;
         const int soar_row=motion+12;
         const int soar_sub=soar_row+30;
         const int motor_row=v.soaring_camera?(soar_sub+54):(soar_row+34);
@@ -414,20 +414,21 @@ public:
     static int eye_advanced_offset(const Values& v,bool sensory_open,bool eye_advanced_open){
         return (v.enable_first_person&&v.hide_head&&!sensory_open&&eye_advanced_open)?104:0;
     }
-    // I reserve two extra footer rows for the gamepad shortcut bindings.
-    static constexpr int footer_extra=88,footer_height=174+footer_extra;
-    static constexpr int ui_scale_y=176;
+    // The footer keeps the navigation hint, binding feedback and reset action.
+    static constexpr int footer_height=128;
+    static constexpr int settings_key_y=212,ui_scale_y=176,settings_hint_y=252;
+    static constexpr int combat_key_y=34,combat_options_y=78,combat_help_y=120,combat_gamepad_y=148,combat_hint_y=176,combat_bottom=210;
     static int page_height(Page page,bool sensory_open=false,bool eye_advanced_open=false){
         if(page==Page::extension)return 744;
-        if(page==Page::general)return hud_layout(store.get()).page_bottom+footer_extra;
-        return (page==Page::first_person?(height+eye_advanced_offset(store.get(),sensory_open,eye_advanced_open)):(964+module_offset))+footer_extra;
+        if(page==Page::general)return hud_layout(store.get()).page_bottom-174+footer_height;
+        return (page==Page::first_person?(height+eye_advanced_offset(store.get(),sensory_open,eye_advanced_open)):(964+module_offset))-174+footer_height;
     }
     static const wchar_t* camera_module_title(int lang){
         constexpr std::array<const wchar_t*,6> titles{L"鸣潮相机",L"WuWaCamera",L"鳴潮カメラ",L"명조 카메라",L"Камера WuWa",L"鳴潮相機"};
         return titles[static_cast<size_t>(std::clamp(lang,0,5))];
     }
     static constexpr std::array<RECT,2> module_rects{{{20,12,182,45},{190,12,352,45}}};
-    static constexpr std::array<RECT,3> camera_tab_rects{{{20,58,174,88},{186,58,338,88},{350,58,500,88}}};
+    static constexpr std::array<RECT,3> camera_tab_rects{{{20,58,174,92},{182,58,336,92},{344,58,500,92}}};
 
     static int navigation_at(const auto& rects,int x,int y){
         for(size_t i=0;i<rects.size();++i)
@@ -443,6 +444,7 @@ public:
         (void)developer_page;
         using Id=wuwa_settings_text::Id;
         const auto v=store.get();
+        const bool ps=wuwa_panel_pad::playstation.load();
         sensory_open=sensory_open&&v.enable_first_person;
         const int eye_adv=eye_advanced_offset(v,sensory_open,eye_advanced_open);
         const auto ext_tabs=wuwa_ext_host::registry.snapshot_tabs();
@@ -492,24 +494,24 @@ public:
             SetTextColor(dc,RGB(239,245,250));label(dc,24,18,tr(Id::title));
             SelectObject(dc,font?font:GetStockObject(DEFAULT_GUI_FONT));
             SetTextColor(dc,RGB(140,158,178));label(dc,400,24,tr(Id::close));
-            button(dc,{20,60,174,102},tr(Id::general),page==Page::general);
-            button(dc,{186,60,338,102},tr(Id::first_person),page==Page::first_person);
-            button(dc,{350,60,500,102},tr(Id::shoulder),page==Page::shoulder);
+            button(dc,camera_tab_rects[0],tr(Id::general),page==Page::general);
+            button(dc,camera_tab_rects[1],tr(Id::first_person),page==Page::first_person);
+            button(dc,camera_tab_rects[2],tr(Id::shoulder),page==Page::shoulder);
         }
 #else
         SetTextColor(dc,RGB(239,245,250));label(dc,24,18,tr(Id::title));
         SelectObject(dc,font?font:GetStockObject(DEFAULT_GUI_FONT));
         SetTextColor(dc,RGB(140,158,178));label(dc,400,24,tr(Id::close));
-        button(dc,{20,60,134,102},tr(Id::general),page==Page::general);
-        button(dc,{142,60,256,102},tr(Id::first_person),page==Page::first_person);
-        button(dc,{264,60,378,102},tr(Id::shoulder),page==Page::shoulder);
-        button(dc,{386,60,500,102},dev_text(v.language,{L"开发者调控",L"Developer",L"開発者調整",L"개발자 설정",L"Отладка",L"開發者調控"}),page==Page::developer);
+        button(dc,{20,58,132,92},tr(Id::general),page==Page::general);
+        button(dc,{140,58,252,92},tr(Id::first_person),page==Page::first_person);
+        button(dc,{260,58,372,92},tr(Id::shoulder),page==Page::shoulder);
+        button(dc,{380,58,500,92},dev_text(v.language,{L"开发者调控",L"Developer",L"開発者調整",L"개발자 설정",L"Отладка",L"開發者調控"}),page==Page::developer);
         if(page==Page::developer){developer_draw(dc,developer_page,v.language);SelectObject(dc,prior);if(font)DeleteObject(font);if(heading)DeleteObject(heading);return;}
 #endif
         if(page==Page::general){
-            RECT content{20,116,500,220};card_box(dc,content);
+            RECT content{20,116,500,282};card_box(dc,content);
             const auto h=hud_layout(v);
-            RECT hud_card{20,232,500,h.combat-12},combat_card{20,h.combat,500,h.combat+140},motion_card{20,h.motion,500,h.motion_bottom},diag_card{20,h.diag,500,h.diag+64};
+            RECT hud_card{20,290,500,h.combat-12},combat_card{20,h.combat,500,h.combat+combat_bottom},motion_card{20,h.motion,500,h.motion_bottom},diag_card{20,h.diag,500,h.diag+64};
             card_box(dc,hud_card);card_box(dc,combat_card);card_box(dc,motion_card);card_box(dc,diag_card);
         }else if(page==Page::shoulder){
             RECT master{20,116,500,170},content{20,116+module_offset,500,516+module_offset},dynamics{20,532+module_offset,500,750+module_offset};
@@ -670,16 +672,23 @@ public:
             swprintf_s(text,tr(Id::ui_scale),v.ui_scale_percent);label(dc,34,ui_scale_y,text);
             button(dc,{386,ui_scale_y-6,430,ui_scale_y+28},L"−",false,v.ui_scale_percent>75);
             button(dc,{440,ui_scale_y-6,486,ui_scale_y+28},L"+",false,v.ui_scale_percent<250);
+            label(dc,34,settings_key_y+8,tr(Id::settings_shortcut));
+            const auto settings_binding=wuwa_keys::describe({static_cast<uint32_t>(v.settings_key),static_cast<uint32_t>(v.settings_modifiers)});
+            button(dc,{180,settings_key_y,402,settings_key_y+34},recording&&recording_target==1?tr(Id::record):settings_binding.c_str(),recording&&recording_target==1);
+            button(dc,{414,settings_key_y,486,settings_key_y+34},tr(Id::default_key));
+            SetTextColor(dc,RGB(149,169,189));
+            swprintf_s(text,tr(Id::settings_pad_hint),ps?L"L1 + L3":L"LB + LS");
+            label(dc,34,settings_hint_y,text);
             const auto check=[&](int x,int y,Id id,bool value,bool enabled=true){checkbox_row(dc,x,y,tr(id),value,enabled);};
-            label(dc,34,248,tr(Id::hud));check(368,248,Id::hud_enable,v.immersive_hud);
+            SetTextColor(dc,RGB(232,239,246));label(dc,34,306,tr(Id::hud));check(368,306,Id::hud_enable,v.immersive_hud);
             const auto h=hud_layout(v);
-            button(dc,{34,280,254,316},tr(Id::hud_always),!v.hud_auto_hide,v.immersive_hud,true);
-            button(dc,{266,280,486,316},tr(Id::hud_outcombat),v.hud_auto_hide,v.immersive_hud,true);
+            button(dc,{34,338,254,374},tr(Id::hud_always),!v.hud_auto_hide,v.immersive_hud,true);
+            button(dc,{266,338,486,374},tr(Id::hud_outcombat),v.hud_auto_hide,v.immersive_hud,true);
             if(v.hud_auto_hide){
                 SetTextColor(dc,v.immersive_hud?RGB(232,239,246):RGB(117,133,150));
-                swprintf_s(text,tr(Id::hud_delay),v.hud_hide_delay);label(dc,34,334,text);
-                button(dc,{386,326,432,362},L"−",false,v.immersive_hud&&v.hud_hide_delay>1);
-                button(dc,{440,326,486,362},L"+",false,v.immersive_hud&&v.hud_hide_delay<30);
+                swprintf_s(text,tr(Id::hud_delay),v.hud_hide_delay);label(dc,34,392,text);
+                button(dc,{386,384,432,420},L"−",false,v.immersive_hud&&v.hud_hide_delay>1);
+                button(dc,{440,384,486,420},L"+",false,v.immersive_hud&&v.hud_hide_delay<30);
             }
             SetTextColor(dc,RGB(232,239,246));label(dc,34,h.mode-24,tr(Id::hud_scope));
             const std::array<Id,4> levels{Id::hud_none,Id::hud_partial,Id::hud_all,Id::hud_custom};
@@ -710,14 +719,23 @@ public:
                 SetTextColor(dc,invalid_binding?RGB(243,154,124):RGB(149,169,189));
                 RECT hint_rect{34,h.shortcut_hint,486,h.shortcut_hint+22};
                 DrawTextW(dc,invalid_binding?tr(Id::invalid_key):tr(Id::hud_shortcut_help),-1,&hint_rect,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+                SetTextColor(dc,RGB(149,169,189));
+                RECT pad_hint{34,h.shortcut_hint+28,486,h.shortcut_hint+76};
+                DrawTextW(dc,tr(ps?Id::ps_hud:Id::xb_hud),-1,&pad_hint,DT_LEFT|DT_TOP|DT_WORDBREAK|DT_NOPREFIX);
             }
             SetTextColor(dc,RGB(232,239,246));label(dc,34,h.combat+10,tr(Id::battle));
+            const auto cycle_binding=wuwa_keys::describe({static_cast<uint32_t>(v.cycle_key),static_cast<uint32_t>(v.cycle_modifiers)});
+            label(dc,34,h.combat+combat_key_y+8,tr(Id::shortcut));
+            button(dc,{180,h.combat+combat_key_y,402,h.combat+combat_key_y+34},recording&&recording_target==0?tr(Id::record):cycle_binding.c_str(),recording&&recording_target==0);
+            button(dc,{414,h.combat+combat_key_y,486,h.combat+combat_key_y+34},tr(Id::default_key));
             const std::array<Id,4> cmodes{Id::combat_off,Id::combat_fp_shoulder,Id::combat_fp_orig,Id::combat_all_orig};
-            for(int i=0;i<4;++i){const int x=34+i*116;button(dc,{x,h.combat+36,x+104,h.combat+72},tr(cmodes[i]),v.combat_view_mode==i,true);}
+            for(int i=0;i<4;++i){const int x=34+i*116;button(dc,{x,h.combat+combat_options_y,x+104,h.combat+combat_options_y+36},tr(cmodes[i]),v.combat_view_mode==i,true);}
             const std::array<Id,4> chelps{Id::combat_help_0,Id::combat_help_1,Id::combat_help_2,Id::combat_help_3};
             SetTextColor(dc,RGB(149,169,189));
-            RECT ch_r{34,h.combat+78,486,h.combat+98};DrawTextW(dc,tr(chelps[std::clamp(v.combat_view_mode,0,3)]),-1,&ch_r,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
-            check(34,h.combat+106,Id::gamepad_cycle,v.gamepad_cycle_view);
+            RECT ch_r{34,h.combat+combat_help_y,486,h.combat+combat_help_y+20};DrawTextW(dc,tr(chelps[std::clamp(v.combat_view_mode,0,3)]),-1,&ch_r,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+            check(34,h.combat+combat_gamepad_y,Id::gamepad_cycle,v.gamepad_cycle_view);
+            SetTextColor(dc,RGB(149,169,189));
+            label(dc,34,h.combat+combat_hint_y,tr(ps?Id::ps_camera:Id::xb_camera));
             check(34,h.soar_row,Id::soaring_camera,v.soaring_camera);
             if(v.soaring_camera){
                 swprintf_s(text,tr(Id::soaring_intensity),v.soaring_intensity);label(dc,54,h.soar_sub,text);
@@ -745,23 +763,15 @@ public:
             SetTextColor(dc,RGB(232,239,246));
             button(dc,{340,h.diag+14,486,h.diag+50},tr(Id::diag_open),diag_open);
         }
-        SetTextColor(dc,RGB(232,239,246));label(dc,34,controls_footer+8,tr(Id::shortcut));
-        const auto binding=wuwa_keys::describe({static_cast<uint32_t>(v.cycle_key),static_cast<uint32_t>(v.cycle_modifiers)});
-        button(dc,{180,controls_footer,402,controls_footer+34},recording&&recording_target==0?tr(Id::record):binding.c_str(),recording&&recording_target==0);
-        button(dc,{414,controls_footer,486,controls_footer+34},tr(Id::default_key));
-        label(dc,34,controls_footer+52,tr(Id::settings_shortcut));
-        const auto settings_binding=wuwa_keys::describe({static_cast<uint32_t>(v.settings_key),static_cast<uint32_t>(v.settings_modifiers)});
-        button(dc,{180,controls_footer+44,402,controls_footer+78},recording&&recording_target==1?tr(Id::record):settings_binding.c_str(),recording&&recording_target==1);
-        button(dc,{414,controls_footer+44,486,controls_footer+78},tr(Id::default_key));
-        const bool ps=wuwa_panel_pad::playstation.load();
-        SetTextColor(dc,RGB(135,208,235));
-        label(dc,34,controls_footer+94,ps?L"PlayStation":L"Xbox");
-        SetTextColor(dc,RGB(215,226,237));
-        label(dc,34,controls_footer+120,tr(ps?Id::ps_camera:Id::xb_camera));
-        if(v.immersive_hud&&v.hud_shortcuts)label(dc,34,controls_footer+146,tr(ps?Id::ps_hud:Id::xb_hud));
-        SetTextColor(dc,invalid_binding?RGB(243,154,124):RGB(149,169,189));
-        label(dc,34,controls_footer+176,tr(invalid_binding?Id::invalid_key:recording?Id::record_help:ps?Id::ps_nav:Id::xb_nav));
-        button(dc,{20,controls_footer+202,500,controls_footer+232},tr(Id::reset));
+        const bool has_status=invalid_binding||recording;
+        if(has_status){
+            SetTextColor(dc,invalid_binding?RGB(243,154,124):RGB(149,169,189));
+            const auto status=invalid_binding?Id::invalid_key:Id::record_help;
+            label(dc,34,controls_footer+4,tr(status));
+        }
+        SetTextColor(dc,RGB(232,239,246));
+        label(dc,34,controls_footer+(has_status?32:10),tr(ps?Id::ps_nav:Id::xb_nav));
+        button(dc,{20,controls_footer+56,500,controls_footer+86},tr(Id::reset));
         SetTextColor(dc,RGB(118,140,159));label(dc,24,canvas_height-24,L"by BEILV123");label(dc,375,canvas_height-24,tr(Id::save));
         if(page==Page::general&&languages_open)
             for(int i=0;i<static_cast<int>(languages.size());++i)
@@ -1070,37 +1080,23 @@ private:
             invalidate();return;
         }
 #ifdef WUWA_DEVELOPER
-        constexpr int camera_tabs_top=60;
-#else
-        const int camera_tabs_top=ext_tabs.empty()?60:58;
-#endif
-        if(contains({20,camera_tabs_top,500,102},x,y)){
-#ifdef WUWA_DEVELOPER
-            const auto next=x<138?Page::general:x<260?Page::first_person:x<382?Page::shoulder:Page::developer;
+        if(contains({20,58,500,92},x,y)){
+            const auto next=x<136?Page::general:x<256?Page::first_person:x<376?Page::shoulder:Page::developer;
             if(page_!=next){if(next!=Page::general){close_hud_map();close_diag_window();}page_=next;recording_=invalid_binding_=false;if(next==Page::developer)wuwa_developer::store.checkpoint();invalidate();}return;
+        }
 #else
-            const int tab=ext_tabs.empty()
-                ? ((x>174&&x<186)||(x>338&&x<350)?-1:x<186?0:x<350?1:2)
-                : navigation_at(camera_tab_rects,x,y);
+        if(contains({20,58,500,92},x,y)){
+            const int tab=navigation_at(camera_tab_rects,x,y);
             if(tab<0)return;
             const auto next=tab==0?Page::general:tab==1?Page::first_person:Page::shoulder;
             if(page_!=next){if(next!=Page::general){close_hud_map();close_diag_window();}page_=next;last_camera_page_=next;recording_=invalid_binding_=false;invalidate();}return;
-#endif
         }
+#endif
 #ifdef WUWA_DEVELOPER
         if(page_==Page::developer){(void)developer_click(x,y);return;}
 #endif
         auto v=store.get();bool changed{};
-        if(contains({180,controls_footer,402,controls_footer+34},x,y)||contains({180,controls_footer+44,402,controls_footer+78},x,y)){
-            recording_target_=y>=controls_footer+44?1:0;recording_=true;invalid_binding_=false;invalidate();return;
-        }
-        if(contains({414,controls_footer,486,controls_footer+34},x,y)||contains({414,controls_footer+44,486,controls_footer+78},x,y)){
-            const bool settings=y>=controls_footer+44;recording_=false;
-            const wuwa_keys::Binding candidate{settings?static_cast<uint32_t>(0x7a):static_cast<uint32_t>('Z'),0};
-            invalid_binding_=!assign_keyboard_binding_at(v,settings?1:0,candidate);
-            if(!invalid_binding_)changed=true;else invalidate();
-        }
-        else if(contains({20,controls_footer+202,500,controls_footer+232},x,y)){
+        if(contains({20,controls_footer+56,500,controls_footer+86},x,y)){
             reset_page(v,page_);
             if(page_==Page::first_person){eye_advanced_open_=false;}
             changed=true;
@@ -1175,6 +1171,11 @@ private:
                 else if(contains({342,158+o,486,202+o},x,y)){v.shoulder_right=true;v.shoulder_center=false;if(!v.shoulder_lateral_cm)v.shoulder_lateral_cm=40;changed=true;}
             }
         }else if(page_==Page::general){
+            if(contains({180,settings_key_y,402,settings_key_y+34},x,y)){recording_target_=1;recording_=true;invalid_binding_=false;invalidate();return;}
+            if(contains({414,settings_key_y,486,settings_key_y+34},x,y)){
+                recording_=false;invalid_binding_=!assign_keyboard_binding_at(v,1,{static_cast<uint32_t>(0x7a),0});
+                if(!invalid_binding_){store.set(v);dirty_=true;invalidate();}else invalidate();return;
+            }
             if(contains({386,ui_scale_y-6,430,ui_scale_y+28},x,y)||contains({440,ui_scale_y-6,486,ui_scale_y+28},x,y)){
                 if(contains({386,ui_scale_y-6,430,ui_scale_y+28},x,y)&&v.ui_scale_percent>75)v.ui_scale_percent-=5;
                 else if(contains({440,ui_scale_y-6,486,ui_scale_y+28},x,y)&&v.ui_scale_percent<250)v.ui_scale_percent+=5;
@@ -1182,12 +1183,17 @@ private:
                 store.set(v);dirty_=true;invalidate();return;
             }
             const auto h=hud_layout(v);
+            if(contains({180,h.combat+combat_key_y,402,h.combat+combat_key_y+34},x,y)){recording_target_=0;recording_=true;invalid_binding_=false;invalidate();return;}
+            if(contains({414,h.combat+combat_key_y,486,h.combat+combat_key_y+34},x,y)){
+                recording_=false;invalid_binding_=!assign_keyboard_binding_at(v,0,{static_cast<uint32_t>('Z'),0});
+                if(!invalid_binding_){store.set(v);dirty_=true;invalidate();}else invalidate();return;
+            }
             bool combat_hit=false;
             for(int i=0;i<4;++i){
-                if(contains({34+i*116,h.combat+36,138+i*116,h.combat+72},x,y)){set_combat_view_mode(v,i);changed=true;combat_hit=true;break;}
+                if(contains({34+i*116,h.combat+combat_options_y,138+i*116,h.combat+combat_options_y+36},x,y)){set_combat_view_mode(v,i);changed=true;combat_hit=true;break;}
             }
             if(combat_hit){}
-            else if(contains({34,h.combat+102,486,h.combat+136},x,y)){v.gamepad_cycle_view=!v.gamepad_cycle_view;changed=true;}
+            else if(contains({34,h.combat+combat_gamepad_y-4,486,h.combat+combat_gamepad_y+26},x,y)){v.gamepad_cycle_view=!v.gamepad_cycle_view;changed=true;}
             else if(contains({34,h.soar_row-4,486,h.soar_row+24},x,y)){v.soaring_camera=!v.soaring_camera;changed=true;}
             else if(v.soaring_camera&&contains({32,h.soar_sub+18,488,h.soar_sub+42},x,y))drag_=11;
             else if(contains({34,h.motor_row-4,486,h.motor_row+24},x,y)){v.motorcycle_camera=!v.motorcycle_camera;changed=true;}
@@ -1195,12 +1201,12 @@ private:
             else if(contains({34,h.mecha_row-4,486,h.mecha_row+24},x,y)){v.mecha_camera=!v.mecha_camera;changed=true;}
             else if(v.mecha_camera&&contains({32,h.mecha_sub+18,488,h.mecha_sub+42},x,y))drag_=19;
             else if(contains({340,h.diag+14,486,h.diag+50},x,y)){toggle_diag_window();return;}
-            else if(contains({366,240,486,270},x,y)){v.immersive_hud=!v.immersive_hud;changed=true;}
+            else if(contains({34,298,486,330},x,y)){v.immersive_hud=!v.immersive_hud;changed=true;}
             else if(v.immersive_hud){
-                if(contains({34,280,254,316},x,y)){v.hud_auto_hide=false;changed=true;}
-                else if(contains({266,280,486,316},x,y)){v.hud_auto_hide=true;changed=true;}
-                else if(v.hud_auto_hide&&contains({386,326,432,362},x,y)&&v.hud_hide_delay>1){--v.hud_hide_delay;changed=true;}
-                else if(v.hud_auto_hide&&contains({440,326,486,362},x,y)&&v.hud_hide_delay<30){++v.hud_hide_delay;changed=true;}
+                if(contains({34,338,254,374},x,y)){v.hud_auto_hide=false;changed=true;}
+                else if(contains({266,338,486,374},x,y)){v.hud_auto_hide=true;changed=true;}
+                else if(v.hud_auto_hide&&contains({386,384,432,420},x,y)&&v.hud_hide_delay>1){--v.hud_hide_delay;changed=true;}
+                else if(v.hud_auto_hide&&contains({440,384,486,420},x,y)&&v.hud_hide_delay<30){++v.hud_hide_delay;changed=true;}
                 else{
                     for(int i=0;i<4;++i)if(contains({34+i*116,h.mode,138+i*116,h.mode+36},x,y)){v.hud_hide_mode=i;if(i!=3)close_hud_map();changed=true;}
                     if(v.hud_hide_mode==3&&contains({34,h.items,486,h.items+40},x,y)){toggle_hud_map();return;}
@@ -1540,13 +1546,14 @@ private:
             button(FocusId::LanguageButton,{288,122,486,158});
             if(v.ui_scale_percent>75)button(FocusId::UiScaleMinus,{386,ui_scale_y-6,430,ui_scale_y+28});
             if(v.ui_scale_percent<250)button(FocusId::UiScalePlus,{440,ui_scale_y-6,486,ui_scale_y+28});
-            button(FocusId::HudEnabled,{34,240,486,272});
+            button(FocusId::SettingsDefault,{414,settings_key_y,486,settings_key_y+34});
+            button(FocusId::HudEnabled,{34,298,486,330});
             if(v.immersive_hud){
-                button(FocusId::HudAlways,{34,280,254,316});
-                button(FocusId::HudOutCombat,{266,280,486,316});
+                button(FocusId::HudAlways,{34,338,254,374});
+                button(FocusId::HudOutCombat,{266,338,486,374});
                 if(v.hud_auto_hide){
-                    button(FocusId::HudDelayMinus,{386,326,432,362});
-                    button(FocusId::HudDelayPlus,{440,326,486,362});
+                    button(FocusId::HudDelayMinus,{386,384,432,420});
+                    button(FocusId::HudDelayPlus,{440,384,486,420});
                 }
                 const FocusId scopes[]{FocusId::HudScopeNone,FocusId::HudScopePartial,FocusId::HudScopeAll,FocusId::HudScopeCustom};
                 for(int i=0;i<4;++i)button(scopes[i],{34+i*116,h.mode,34+i*116+104,h.mode+36});
@@ -1554,10 +1561,11 @@ private:
                 slider(FocusId::HudScale,{32,h.scale,488,h.scale+44},5);
                 button(FocusId::HudShortcuts,{34,h.shortcut-4,486,h.shortcut+26});
             }
+            button(FocusId::CycleDefault,{414,h.combat+combat_key_y,486,h.combat+combat_key_y+34});
             const FocusId combats[]{FocusId::CombatOff,FocusId::CombatFirstPersonShoulder,
                 FocusId::CombatFirstPersonOriginal,FocusId::CombatAllOriginal};
-            for(int i=0;i<4;++i)button(combats[i],{34+i*116,h.combat+36,34+i*116+104,h.combat+72});
-            button(FocusId::GamepadCycle,{34,h.combat+102,486,h.combat+136});
+            for(int i=0;i<4;++i)button(combats[i],{34+i*116,h.combat+combat_options_y,34+i*116+104,h.combat+combat_options_y+36});
+            button(FocusId::GamepadCycle,{34,h.combat+combat_gamepad_y-4,486,h.combat+combat_gamepad_y+26});
             button(FocusId::Soaring,{34,h.soar_row-4,486,h.soar_row+24});
             if(v.soaring_camera)slider(FocusId::SoaringIntensity,{32,h.soar_sub,488,h.soar_sub+42},11);
             button(FocusId::Motorcycle,{34,h.motor_row-4,486,h.motor_row+24});
@@ -1641,9 +1649,7 @@ private:
                 }
             }
         }
-        button(FocusId::CycleDefault,{414,controls_footer,486,controls_footer+34});
-        button(FocusId::SettingsDefault,{414,controls_footer+44,486,controls_footer+78});
-        button(FocusId::ResetPage,{20,controls_footer+202,500,controls_footer+232});
+        button(FocusId::ResetPage,{20,controls_footer+56,500,controls_footer+86});
         return targets;
     }
     void ensure_focus(){
