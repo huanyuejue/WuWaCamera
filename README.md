@@ -64,9 +64,9 @@ WuWaCamera 是为《鸣潮》制作的 ReShade 相机附加组件。用第一人
 | 最新下载 | V1.3.5 · `v1.3.5` |
 | 对应游戏版本 | 鸣潮 4.0 |
 | 包的目标渠道 | 官服、B 服、国际服共用 Universal 包 |
-| 版本识别 | F11 显示 V1.3.5，运行日志标有 1.3.5-4.0-universal |
+| 版本识别 | F11 显示 V1.3.5，运行日志标有 1.3.5-4.0-reloc.1 |
 
-1.3.5 新增手柄面板操作和 HUD 快捷键，改进机甲后退与镜头跟随。感谢 [@huanyuejue](https://github.com/huanyuejue) 贡献 [PR #4](https://github.com/jingtiangangyi-ship-it/WuWaCamera/pull/4)。详见[更新记录](CHANGELOG.md)。
+1.3.5 新增手柄面板操作和 HUD 快捷键，改进机甲后退与镜头跟随，并于 2026-12-30 更新适配官服 4.0 热更新（同时保留现行国际服/Steam 与 B 服 4.0 兼容）。感谢 [@huanyuejue](https://github.com/huanyuejue) 贡献 [PR #4](https://github.com/jingtiangangyi-ship-it/WuWaCamera/pull/4)。详见[更新记录](CHANGELOG.md)。
 
 ## 反馈与交流
 

@@ -129,6 +129,9 @@ inline bool prepare_with_profiles(const wuwa_portable::Image& image,const std::s
     return false;
 }
 
+}
+#include "Relocation40.hpp"
+namespace wuwa_update38 {
 inline bool prepare(const wuwa_portable::Image& image,const std::string& identity){
     static constexpr Profile profiles[]={
         {wuwa_client::update38_hash,wuwa_client38_data::image_size,wuwa_client38_data::timestamp,0x4c49fa0,0,
@@ -142,6 +145,7 @@ inline bool prepare(const wuwa_portable::Image& image,const std::string& identit
         {wuwa_client::global40_hash,wuwa_global40_data::image_size,wuwa_global40_data::timestamp,wuwa_global40_data::root_motion_rva,0x8a7a3f0,
             wuwa_global40_data::addresses,wuwa_global40_data::code,wuwa_global40_data::fingerprints,true},
     };
-    return prepare_with_profiles(image,identity,profiles);
+    return prepare_with_profiles(image,identity,profiles) || wuwa_reloc40::prepare(image,identity);
 }
 }
+

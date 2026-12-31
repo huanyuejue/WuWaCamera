@@ -56,8 +56,8 @@ See the [installation guide](docs/INSTALL.md) for upgrades and removal.
 
 ## Version status
 
-- Latest download: **V1.3.5 / `v1.3.5`**, targeting Wuthering Waves 4.0.
-- One Universal package supports CN, Bilibili and Global. The F11 panel shows V1.3.5.
+- Latest download: **V1.3.5 / `v1.3.5`**, targeting Wuthering Waves 4.0 (updated for the 2026-12-30 CN 4.0 hotfix while preserving current Global/Steam and Bilibili 4.0 support).
+- One Universal package supports CN, Bilibili and Global. The F11 panel shows V1.3.5 (log build `1.3.5-4.0-reloc.1`).
 - Adds gamepad panel controls and HUD shortcuts, and improves camera follow and reverse movement in mecha form. Thanks to [@huanyuejue](https://github.com/huanyuejue) for [PR #4](https://github.com/jingtiangangyi-ship-it/WuWaCamera/pull/4).
 
 ## Feedback
