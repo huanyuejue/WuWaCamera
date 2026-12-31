@@ -22,6 +22,7 @@ class State {
         const bool active=floating_||docked_;
         capture_.store(active?owner_:nullptr,std::memory_order_release);
         wuwa_ext_host::settings_open.store(active,std::memory_order_relaxed);
+        wuwa_settings::overlay_panel_active.store(active,std::memory_order_release);
     }
     void dismiss(){
         floating_=dock_seen_=docked_=skip_open_press_=gdi_requested_=false;

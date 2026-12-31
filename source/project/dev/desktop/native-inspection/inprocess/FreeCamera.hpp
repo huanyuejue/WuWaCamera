@@ -16,6 +16,12 @@
 
 namespace wuwa_freecam {
 inline constexpr WORD toggle_chord=static_cast<WORD>(XINPUT_GAMEPAD_LEFT_THUMB|XINPUT_GAMEPAD_RIGHT_THUMB);
+// I let the mod's own polling read the real controller while the game receives neutral gamepad input.
+inline thread_local int pad_read_bypass_depth{};
+struct PadReadBypass {
+    PadReadBypass(){++pad_read_bypass_depth;}
+    ~PadReadBypass(){--pad_read_bypass_depth;}
+};
 struct PadObservation {
     uint64_t tick{};
     bool connected{},playstation{},enter_allowed{};
@@ -73,6 +79,11 @@ class Controller {
     size_t pending_read_count_{};
 
     std::atomic<bool> active_{},exit_requested_{},pad_gate_{},armed_{};
+    std::atomic<uint64_t> panel_gate_until_{0};
+    std::atomic<uint64_t> panel_release_until_{0};
+    std::atomic<uint64_t> panel_hid_gate_until_{0};
+    std::atomic<uint64_t> panel_hid_release_until_{0};
+    std::atomic<bool> observed_pad_neutral_{false};
     std::atomic<int> pending_mouse_x_{},pending_mouse_y_{};
     std::atomic<uint32_t> toggle_keyboard_{static_cast<uint32_t>(VK_F8)};
     std::atomic<WORD> toggle_chord_{toggle_chord};
@@ -115,10 +126,63 @@ class Controller {
     static DWORD WINAPI pad_hook_1_3_ex(DWORD slot,XINPUT_STATE* state){return hook_owner_?hook_owner_->on_pad_read(3,slot,state):ERROR_DEVICE_NOT_CONNECTED;}
     static UINT WINAPI raw_data_hook_callback(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,UINT header){return hook_owner_?hook_owner_->on_raw_get_data(raw,command,data,size,header):0;}
     static UINT WINAPI raw_buffer_hook_callback(PRAWINPUT data,PUINT size,UINT header){return hook_owner_?hook_owner_->on_raw_get_buffer(data,size,header):0;}
+    static bool panel_input_active(){
+        return wuwa_settings::settings_panel_visible.load(std::memory_order_acquire)||
+            wuwa_settings::overlay_panel_active.load(std::memory_order_acquire);
+    }
+    void remember_panel_gate(uint64_t now){
+        const uint64_t target=now+250;
+        uint64_t previous=panel_gate_until_.load(std::memory_order_relaxed);
+        while(previous<target&&!panel_gate_until_.compare_exchange_weak(previous,target,std::memory_order_release,std::memory_order_relaxed)){}
+    }
+    bool panel_gate_active(uint64_t now){
+        for(;;){
+            uint64_t expected=panel_gate_until_.load(std::memory_order_acquire);
+            if(!expected)return false;
+            if(now<expected)return true;
+            if(panel_gate_until_.compare_exchange_strong(expected,0,std::memory_order_acq_rel))return false;
+        }
+    }
+    void remember_panel_hid_gate(uint64_t now){
+        const uint64_t target=now+250;
+        uint64_t previous=panel_hid_gate_until_.load(std::memory_order_relaxed);
+        while(previous<target&&!panel_hid_gate_until_.compare_exchange_weak(previous,target,std::memory_order_release,std::memory_order_relaxed)){}
+    }
+    bool panel_hid_gate_active(uint64_t now){
+        for(;;){
+            uint64_t expected=panel_hid_gate_until_.load(std::memory_order_acquire);
+            if(!expected)return false;
+            if(now<expected)return true;
+            if(panel_hid_gate_until_.compare_exchange_strong(expected,0,std::memory_order_acq_rel))return false;
+        }
+    }
+    bool panel_hid_blocked(uint64_t now){
+        if(!panel_hid_gate_active(now))return false;
+        if(observed_pad_neutral_.load(std::memory_order_acquire)){
+            panel_hid_gate_until_.store(0,std::memory_order_release);
+            panel_hid_release_until_.store(0,std::memory_order_relaxed);
+            return false;
+        }
+        auto release_until=panel_hid_release_until_.load(std::memory_order_relaxed);
+        if(!release_until){
+            release_until=now+2000;
+            panel_hid_release_until_.store(release_until,std::memory_order_relaxed);
+        }
+        if(now<release_until)remember_panel_hid_gate(now);
+        return true;
+    }
     static BOOL WINAPI read_file_hook_callback(HANDLE file,LPVOID buffer,DWORD count,LPDWORD read,LPOVERLAPPED overlapped){
         auto* self=hook_owner_;
         if(!self||!self->readfile_original_)return FALSE;
-        const bool gate=self->active_.load(std::memory_order_acquire)||self->pad_gate_.load(std::memory_order_acquire);
+        const auto now=GetTickCount64();
+        const bool panel=panel_input_active();
+        if(panel){
+            self->remember_panel_gate(now);
+            self->remember_panel_hid_gate(now);
+            self->panel_hid_release_until_.store(0,std::memory_order_relaxed);
+        }
+        const bool hid_tail=!panel&&self->panel_hid_blocked(now);
+        const bool gate=self->active_.load(std::memory_order_acquire)||self->pad_gate_.load(std::memory_order_acquire)||panel||self->panel_gate_active(now)||hid_tail;
         const bool own=file==wuwa_touchpad::own_handle.load(std::memory_order_acquire);
         const bool target=gate&&!own&&self->sony_hid_kind(file)>0;
         if(overlapped){if(target)self->remember_hid_read(overlapped,file,buffer,count);else self->forget_hid_read(overlapped);}
@@ -266,17 +330,54 @@ class Controller {
         if(!original||!state)return ERROR_DEVICE_NOT_CONNECTED;
         const DWORD result=original(slot,state);
         if(result!=ERROR_SUCCESS)return result;
-        if(pad_gate_.load(std::memory_order_acquire)||active_.load(std::memory_order_acquire)){
+        const auto now=GetTickCount64();
+        if(pad_read_bypass_depth>0){
+            if(panel_input_active()){
+                remember_panel_gate(now);
+                panel_release_until_.store(0,std::memory_order_relaxed);
+                idle_pad_chord_down_.store(false,std::memory_order_release);
+                pad_chord_release_required_.store(true,std::memory_order_release);
+            }
+            return result;
+        }
+        const bool panel=panel_input_active();
+        if(panel){
+            remember_panel_gate(now);
+            panel_release_until_.store(0,std::memory_order_relaxed);
+            pad_chord_release_required_.store(true,std::memory_order_release);
+        }
+        if(pad_gate_.load(std::memory_order_acquire)||active_.load(std::memory_order_acquire)||panel){
             idle_pad_chord_down_.store(false,std::memory_order_release);
             state->Gamepad=XINPUT_GAMEPAD{};
             return result;
+        }
+        if(panel_gate_active(now)){
+            const auto& pad=state->Gamepad;
+            const bool neutral=pad.wButtons==0&&pad.bLeftTrigger<32&&pad.bRightTrigger<32&&
+                std::abs(pad.sThumbLX)<9000&&std::abs(pad.sThumbLY)<9000&&std::abs(pad.sThumbRX)<9000&&std::abs(pad.sThumbRY)<9000;
+            if(neutral){
+                panel_gate_until_.store(0,std::memory_order_release);
+                panel_release_until_.store(0,std::memory_order_relaxed);
+            }else{
+                idle_pad_chord_down_.store(false,std::memory_order_release);
+                pad_chord_release_required_.store(true,std::memory_order_release);
+                auto release_until=panel_release_until_.load(std::memory_order_relaxed);
+                if(!release_until){
+                    release_until=now+2000;
+                    panel_release_until_.store(release_until,std::memory_order_relaxed);
+                }
+                if(now<release_until)remember_panel_gate(now);
+                state->Gamepad=XINPUT_GAMEPAD{};
+                return result;
+            }
         }
         const WORD chord=toggle_chord_.load(std::memory_order_relaxed);
         const bool chord_down=chord&&(state->Gamepad.wButtons&chord)==chord;
         if(!chord_down)pad_chord_release_required_.store(false,std::memory_order_release);
         const bool chord_was_down=idle_pad_chord_down_.exchange(chord_down,std::memory_order_acq_rel);
         if(chord_down&&!chord_was_down&&!armed_.load(std::memory_order_acquire)&&
-           enter_allowed_.load(std::memory_order_acquire)&&!pad_gate_.load(std::memory_order_acquire))
+           enter_allowed_.load(std::memory_order_acquire)&&!pad_gate_.load(std::memory_order_acquire)&&
+           !pad_chord_release_required_.load(std::memory_order_acquire))
             wuwa_settings::notify_freecam(3,GetTickCount64());
         if(armed_.load(std::memory_order_acquire)&&chord_down&&!pad_chord_release_required_.load(std::memory_order_acquire)){
             use_hid_.store(false,std::memory_order_release);
@@ -350,6 +451,7 @@ class Controller {
         return any;
     }
     bool current_gamepad(XINPUT_GAMEPAD& pad) const {
+        if(panel_input_active())return false;
         if(use_hid_.load(std::memory_order_acquire)){
             std::scoped_lock lock(observed_mutex_);
             const auto now=GetTickCount64();
@@ -375,7 +477,7 @@ class Controller {
         bool any=buttons!=0;
         XINPUT_GAMEPAD pad{};
         if(current_gamepad(pad)){buttons|=pad.wButtons;any=true;}
-        if(pad_reader_){
+        if(!panel_input_active()&&pad_reader_){
             XINPUT_STATE live{};
             for(DWORD slot=0;slot<XUSER_MAX_COUNT;++slot)
                 if(pad_reader_(slot,&live)==ERROR_SUCCESS){buttons|=live.Gamepad.wButtons;any=true;}
@@ -447,13 +549,17 @@ public:
             std::scoped_lock lock(observed_mutex_);
             observed_pad_=obs;
         }
+        observed_pad_neutral_.store(obs.connected&&obs.buttons==0&&obs.lt<32&&obs.rt<32&&
+            std::abs(obs.lx)<9000&&std::abs(obs.ly)<9000&&std::abs(obs.rx)<9000&&std::abs(obs.ry)<9000,std::memory_order_release);
         enter_allowed_.store(obs.enter_allowed,std::memory_order_release);
         const WORD chord=toggle_chord_.load(std::memory_order_relaxed);
         const bool chord_down=obs.connected&&obs.playstation&&chord&&(obs.buttons&chord)==chord;
         if(obs.connected&&obs.playstation&&!chord_down)pad_chord_release_required_.store(false,std::memory_order_release);
+        if(!obs.enter_allowed&&chord_down)pad_chord_release_required_.store(true,std::memory_order_release);
         const bool chord_was_down=idle_hid_chord_down_.exchange(chord_down,std::memory_order_acq_rel);
         if(chord_down&&!chord_was_down&&obs.enter_allowed&&!active_.load(std::memory_order_acquire)&&
-           !armed_.load(std::memory_order_acquire)&&!pad_gate_.load(std::memory_order_acquire))
+           !armed_.load(std::memory_order_acquire)&&!pad_gate_.load(std::memory_order_acquire)&&
+           !pad_chord_release_required_.load(std::memory_order_acquire))
             wuwa_settings::notify_freecam(3,GetTickCount64());
         if(!obs.connected||!obs.playstation)return;
         if(obs.enter_allowed&&!active_.load(std::memory_order_acquire)&&armed_.load(std::memory_order_acquire)&&!pad_gate_.load(std::memory_order_acquire)){
@@ -507,6 +613,7 @@ public:
             }
             if(neutral||GetTickCount64()>=pad_gate_tail_until_)pad_gate_.store(false,std::memory_order_release);
         }
+        if(panel_input_active())return;
         if(active_.load(std::memory_order_acquire)||!armed_.load(std::memory_order_acquire)||!pad_hook_installed_||pad_gate_.load(std::memory_order_acquire))return;
         XINPUT_GAMEPAD pad{};
         const WORD chord=toggle_chord_.load(std::memory_order_relaxed);
@@ -668,7 +775,15 @@ inline UINT Controller::on_raw_get_data(HRAWINPUT raw,UINT command,LPVOID data,P
     auto* packet=reinterpret_cast<RAWINPUT*>(data);
     const bool active=active_.load(std::memory_order_acquire);
     if(packet->header.dwType==RIM_TYPEHID){
-        if(active||pad_gate_.load(std::memory_order_acquire))neutralize_raw_hid(packet);
+        const auto now=GetTickCount64();
+        const bool panel=panel_input_active();
+        if(panel){
+            remember_panel_gate(now);
+            remember_panel_hid_gate(now);
+            panel_hid_release_until_.store(0,std::memory_order_relaxed);
+        }
+        const bool hid_tail=!panel&&panel_hid_blocked(now);
+        if(active||pad_gate_.load(std::memory_order_acquire)||panel||panel_gate_active(now)||hid_tail)neutralize_raw_hid(packet);
         return result;
     }
     if(!active||packet->header.dwType!=RIM_TYPEMOUSE||result<offsetof(RAWINPUT,data)+sizeof(RAWMOUSE))return result;
@@ -694,7 +809,15 @@ inline UINT Controller::on_raw_get_buffer(PRAWINPUT data,PUINT size,UINT header)
     const UINT count=original(data,size,header);
     if(!count||!data||!size)return count;
     const bool active=active_.load(std::memory_order_acquire);
-    const bool hid_gate=active||pad_gate_.load(std::memory_order_acquire);
+    const auto now=GetTickCount64();
+    const bool panel=panel_input_active();
+    if(panel){
+        remember_panel_gate(now);
+        remember_panel_hid_gate(now);
+        panel_hid_release_until_.store(0,std::memory_order_relaxed);
+    }
+    const bool hid_tail=!panel&&panel_hid_blocked(now);
+    const bool hid_gate=active||pad_gate_.load(std::memory_order_acquire)||panel||panel_gate_active(now)||hid_tail;
     BYTE* cursor=reinterpret_cast<BYTE*>(data);
     const BYTE* const end=cursor+*size;
     for(UINT i=0;i<count;++i){

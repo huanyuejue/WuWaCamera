@@ -67,7 +67,7 @@ struct Context {
     void* rotation_owner{};
     void (*release_rotation)(void*){};
     void release_body(){if(release_rotation)release_rotation(rotation_owner);}
-    bool panel_open()const{return wuwa_overlay_panel::state.input_active(window.load())||panel.visible();}
+    bool panel_open()const{return wuwa_overlay_panel::state.input_active(window.load())||wuwa_settings::overlay_panel_active.load(std::memory_order_acquire)||panel.visible();}
     void cancel_cinema(){++wuwa_settings::idle_cinema_epoch;wuwa_settings::clear_idle_cinema();}
     void clear_panel_input(){
         free_look_mouse_x=0;free_look_mouse_y=0;look_input_tick=0;
@@ -378,7 +378,9 @@ inline void poll_settings_gamepad(Context& ctx,HWND window){
     }
     const bool hud=allowed&&v.immersive_hud&&v.hud_shortcuts;
     bool disconnected=false;
-    const WORD xbox=ctx.gamepad_.poll(&disconnected);
+    WORD xbox{};
+    if(ctx.panel_open()){wuwa_freecam::PadReadBypass bypass;xbox=ctx.gamepad_.poll(&disconnected);}
+    else xbox=ctx.gamepad_.poll(&disconnected);
     auto swipe=wuwa_touchpad::Direction::none;
     if(foreground)swipe=ctx.touchpad_.poll(now,hud);
     else ctx.touchpad_.close();
@@ -406,7 +408,10 @@ inline void poll_settings_gamepad(Context& ctx,HWND window){
     wuwa_panel_pad::observed_buttons.store(buttons,std::memory_order_relaxed);
     if(ctx.sony_active_)disconnected=!ctx.touchpad_.connected();
     const WORD hid_buttons=ctx.sony_active_?sony:0;
-    const bool hid_connected=ctx.touchpad_.connected()&&(ctx.sony_active_||playstation.load()||!ctx.gamepad_.connected);
+    const auto touch_axes=ctx.touchpad_.axes();
+    const bool sony_moving=ctx.touchpad_.connected()&&(std::abs(touch_axes.lx-128)>20||std::abs(touch_axes.ly-128)>20||
+        std::abs(touch_axes.rx-128)>20||std::abs(touch_axes.ry-128)>20||touch_axes.lt>16||touch_axes.rt>16);
+    const bool hid_connected=ctx.touchpad_.connected()&&(ctx.sony_active_||playstation.load()||!ctx.gamepad_.connected||sony_moving);
     publish_freecam_hid(ctx,now,allowed,hid_buttons,hid_connected);
     const auto gesture=ctx.panel_chord_.update(buttons,camera_chord,allowed&&!disconnected,now);
     const auto xbox_hud=ctx.hud_chord_.update(buttons,hud_chord,hud&&!disconnected&&!ctx.sony_active_,now);

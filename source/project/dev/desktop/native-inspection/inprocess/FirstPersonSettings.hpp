@@ -37,7 +37,7 @@ inline std::wstring describe_gamepad_binding(int mask,bool playstation=false){
     struct Part{int bit;const wchar_t* name;};
     const Part parts[]{
         {XINPUT_GAMEPAD_LEFT_SHOULDER,playstation?L"L1":L"LB"},{XINPUT_GAMEPAD_RIGHT_SHOULDER,playstation?L"R1":L"RB"},
-        {XINPUT_GAMEPAD_LEFT_THUMB,L"L3"},{XINPUT_GAMEPAD_RIGHT_THUMB,L"R3"},
+        {XINPUT_GAMEPAD_LEFT_THUMB,playstation?L"L3":L"LS"},{XINPUT_GAMEPAD_RIGHT_THUMB,playstation?L"R3":L"RS"},
         {XINPUT_GAMEPAD_A,playstation?L"\u00d7":L"A"},{XINPUT_GAMEPAD_B,playstation?L"\u25cb":L"B"},
         {XINPUT_GAMEPAD_X,playstation?L"\u25a1":L"X"},{XINPUT_GAMEPAD_Y,playstation?L"\u25b3":L"Y"},
         {XINPUT_GAMEPAD_BACK,playstation?L"Share":L"Back"},{XINPUT_GAMEPAD_DPAD_UP,L"\u2191"},{XINPUT_GAMEPAD_DPAD_DOWN,L"\u2193"},
@@ -132,6 +132,7 @@ struct Values {
     int freecam_boost_mps{32};
     int freecam_slow_mps{2};
     int freecam_range_m{50};
+    int ui_scale_percent{100};
 };
 // I keep the default Alt binding valid while allowing the usual key and modifier combinations.
 inline bool valid_hud_binding(wuwa_keys::Binding value){
@@ -263,6 +264,8 @@ inline std::atomic<int> gamepad_cycle_requests{};
 inline std::atomic<bool> gamepad_cycle_allowed{};
 // I publish standalone panel visibility so the managed input filter also applies while both camera modules are off.
 inline std::atomic<bool> settings_panel_visible{};
+// I publish the ReShade overlay panel state so gamepad gating covers both settings panels.
+inline std::atomic<bool> overlay_panel_active{};
 // One-shot align to actor facing when entering first person (during black fade).
 inline std::atomic<int> first_person_align_requests{};
 // True when current non-FP camera looks at the character's front (>75 deg from actor heading),
@@ -319,6 +322,7 @@ inline Values bounded(Values v) {
     v.freecam_boost_mps=std::clamp(v.freecam_boost_mps,1,100);
     v.freecam_slow_mps=std::clamp(v.freecam_slow_mps,1,20);
     v.freecam_range_m=std::clamp(v.freecam_range_m,10,100);
+    v.ui_scale_percent=std::clamp(v.ui_scale_percent,75,250);
     v.shoulder_lateral_cm=std::clamp(v.shoulder_lateral_cm,0,60);
     v.soaring_intensity=std::clamp(v.soaring_intensity,0,150);
     v.mecha_intensity=std::clamp(v.mecha_intensity,0,150);
@@ -497,6 +501,7 @@ public:
         values_.freecam_boost_mps=read(L"FreecamBoostMps",defaults.freecam_boost_mps,1,100);
         values_.freecam_slow_mps=read(L"FreecamSlowMps",defaults.freecam_slow_mps,1,20);
         values_.freecam_range_m=read(L"FreecamRangeM",defaults.freecam_range_m,10,100);
+        values_.ui_scale_percent=read(L"PanelScalePercent",100,75,250);
         hud_freecam_hide.store(false,std::memory_order_relaxed);
         values_=bounded(values_);
         if(!values_.hud_shortcuts||!values_.immersive_hud){
@@ -600,6 +605,7 @@ public:
             WritePrivateProfileStringW(L"FirstPerson",L"FreecamBoostMps",std::to_wstring(values_.freecam_boost_mps).c_str(),path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"FreecamSlowMps",std::to_wstring(values_.freecam_slow_mps).c_str(),path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"FreecamRangeM",std::to_wstring(values_.freecam_range_m).c_str(),path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"PanelScalePercent",std::to_wstring(values_.ui_scale_percent).c_str(),path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"DefaultsVersion",L"4",path_.c_str());
     }
 };
