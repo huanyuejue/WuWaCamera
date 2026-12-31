@@ -135,7 +135,9 @@ inline bool assign_binding(wuwa_settings::Values& values,bool settings,wuwa_keys
 struct Recording {
     int target{-1};
     bool invalid{};
-    void clear(){target=-1;invalid=false;}
+    int pad_target{-1};
+    WORD pad_buttons{};
+    void clear(){target=-1;invalid=false;pad_target=-1;pad_buttons=0;}
     bool apply(wuwa_settings::Values& values,wuwa_keys::Binding binding){
         if(target<0)return false;
         if(binding.key==VK_ESCAPE){clear();return false;}
@@ -909,6 +911,102 @@ class Renderer {
         ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+map_h+4.0f));
         return changed;
     }
+    bool freecam_gamepad_row(Values& v){
+        bool changed{};
+        const float avail=has_custom_draw()?ImGui::GetContentRegionAvail().x:440.0f;
+        const float gap=8.0f,def_w=78.0f,label_w=148.0f,row_h=32.0f;
+        const float key_w=(std::max)(110.0f,avail-label_w-def_w-gap*2.0f);
+        ImGui::PushID(304);
+        const auto name=utf8(wuwa_settings::describe_gamepad_binding(v.freecam_toggle_pad_buttons,wuwa_panel_pad::playstation.load()).c_str());
+        if(has_custom_draw()){
+            const ImVec2 row=ImGui::GetCursorScreenPos();
+            ImGui::SetCursorScreenPos(ImVec2(row.x,row.y+7.0f));
+            label_text(Id::freecam_toggle_gamepad);
+            ImGui::SetCursorScreenPos(ImVec2(row.x+label_w+gap,row.y));
+            if(pill_button("##fc_pad_bind",recording_.pad_target==4?text(Id::record):name.c_str(),key_w,row_h,recording_.pad_target==4,true)){
+                recording_.clear();recording_.pad_target=4;
+            }
+            ImGui::SameLine(0.0f,gap);
+            if(pill_button("##fc_pad_def",text(Id::default_key),def_w,row_h,false,true)){
+                recording_.clear();
+                const bool accepted=wuwa_settings::assign_gamepad_binding_at(v,4,wuwa_settings::freecam_toggle_default_buttons);
+                changed|=accepted;recording_.invalid=!accepted;
+            }
+            vspace(2.0f);
+        }else{
+            note(Id::freecam_toggle_gamepad);
+            if(ImGui::Button(recording_.pad_target==4?text(Id::record):name.c_str())){recording_.clear();recording_.pad_target=4;}
+            ImGui::SameLine();
+            if(ImGui::Button(text(Id::default_key))){
+                recording_.clear();
+                const bool accepted=wuwa_settings::assign_gamepad_binding_at(v,4,wuwa_settings::freecam_toggle_default_buttons);
+                changed|=accepted;recording_.invalid=!accepted;
+            }
+        }
+        if(recording_.pad_target==4)colored_text(text(Id::freecam_pad_record_help),Colors::text_muted);
+        else if(recording_.invalid)colored_text(text(Id::invalid_key),Colors::status_err);
+        ImGui::PopID();
+        return changed;
+    }
+    bool freecam(Values& v){
+        bool changed{};
+        const float avail=has_custom_draw()?ImGui::GetContentRegionAvail().x:440.0f;
+        if(begin_card("##card_freecam")){
+            const float gap=8.0f,def_w=78.0f,label_w=148.0f,row_h=32.0f;
+            const float key_w=(std::max)(110.0f,avail-label_w-def_w-gap*2.0f);
+            ImGui::PushID(104);
+            const auto name=utf8(wuwa_keys::describe({static_cast<uint32_t>(v.freecam_toggle_key),static_cast<uint32_t>(v.freecam_toggle_modifiers)}).c_str());
+            if(has_custom_draw()){
+                const ImVec2 row=ImGui::GetCursorScreenPos();
+                ImGui::SetCursorScreenPos(ImVec2(row.x,row.y+7.0f));
+                label_text(Id::freecam_toggle_keyboard);
+                ImGui::SetCursorScreenPos(ImVec2(row.x+label_w+gap,row.y));
+                if(pill_button("##fcbind",recording_.target==4?text(Id::record):name.c_str(),key_w,row_h,recording_.target==4,true)){
+                    recording_.clear();recording_.target=4;
+                }
+                ImGui::SameLine(0.0f,gap);
+                if(pill_button("##fcdef",text(Id::default_key),def_w,row_h,false,true)){
+                    recording_.clear();
+                    const bool accepted=assign_binding_at(v,4,{static_cast<uint32_t>(VK_F8),0});
+                    changed|=accepted;recording_.invalid=!accepted;
+                }
+                vspace(2.0f);
+            }else{
+                note(Id::freecam_toggle_keyboard);
+                if(ImGui::Button(recording_.target==4?text(Id::record):name.c_str())){recording_.clear();recording_.target=4;}
+                ImGui::SameLine();
+                if(ImGui::Button(text(Id::default_key))){
+                    recording_.clear();
+                    const bool accepted=assign_binding_at(v,4,{static_cast<uint32_t>(VK_F8),0});
+                    changed|=accepted;recording_.invalid=!accepted;
+                }
+            }
+            ImGui::PopID();
+            changed|=freecam_gamepad_row(v);
+            vspace(4.0f);
+            changed|=check_box("##freecam_story_enabled",text(Id::freecam_story_enabled),v.freecam_story_enabled,true);
+            vspace(4.0f);
+            changed|=check_box("##freecam_hide_hud",text(Id::freecam_auto_hide_hud),v.freecam_hide_hud,true);
+            vspace(4.0f);
+            changed|=check_box("##freecam_notify",text(Id::freecam_notify),v.freecam_notify,true);
+            vspace(4.0f);
+            changed|=slim_slider(format(Id::freecam_fov,v.freecam_fov).c_str(),"##freecam_fov",v.freecam_fov,50,140,true);
+            changed|=slim_slider(format(Id::freecam_move_speed,v.freecam_speed_mps).c_str(),"##freecam_speed",v.freecam_speed_mps,1,30,true);
+            changed|=slim_slider(format(Id::freecam_boost_speed,v.freecam_boost_mps).c_str(),"##freecam_boost",v.freecam_boost_mps,1,100,true);
+            changed|=slim_slider(format(Id::freecam_slow_speed,v.freecam_slow_mps).c_str(),"##freecam_slow",v.freecam_slow_mps,1,20,true);
+            changed|=slim_slider(format(Id::freecam_range,v.freecam_range_m).c_str(),"##freecam_range",v.freecam_range_m,10,100,true);
+            vspace(4.0f);
+            const bool ps=wuwa_panel_pad::playstation.load();
+            colored_text(text(Id::freecam_keys_title),Colors::text_title);
+            colored_text(text(ps?Id::freecam_pad_ps_1:Id::freecam_pad_xbox_1),Colors::text_primary);
+            const auto toggle_name=wuwa_settings::describe_gamepad_binding(v.freecam_toggle_pad_buttons,ps);
+            wchar_t hint[256]{};
+            swprintf_s(hint,wuwa_settings_text::get(ps?Id::freecam_pad_ps_2:Id::freecam_pad_xbox_2,language_),toggle_name.c_str());
+            colored_text(utf8(hint).c_str(),Colors::text_primary);
+        }
+        end_card();
+        return changed;
+    }
     bool general(Values& v){
         bool changed{};
         constexpr std::array<const char*,6> names{"Chinese (Simplified)","English","Japanese","Korean","Russian","Chinese (Traditional)"};
@@ -1153,7 +1251,7 @@ class Renderer {
                 label_text(settings?Id::settings_shortcut:Id::shortcut);
                 ImGui::SetCursorScreenPos(ImVec2(row.x+label_w+gap,row.y));
                 if(pill_button("##bind",recording_.target==i?text(Id::record):name.c_str(),key_w,row_h,recording_.target==i,true)){
-                    recording_={i,false};
+                    recording_.clear();recording_.target=i;
                 }
                 ImGui::SameLine(0.0f,gap);
                 if(pill_button("##def",text(Id::default_key),def_w,row_h,false,true)){
@@ -1164,7 +1262,7 @@ class Renderer {
                 vspace(2.0f);
             }else{
                 note(settings?Id::settings_shortcut:Id::shortcut);
-                if(ImGui::Button(recording_.target==i?text(Id::record):name.c_str()))recording_={i,false};
+                if(ImGui::Button(recording_.target==i?text(Id::record):name.c_str())){recording_.clear();recording_.target=i;}
                 ImGui::SameLine();
                 if(ImGui::Button(text(Id::default_key))){
                     recording_.clear();
@@ -1197,7 +1295,7 @@ class Renderer {
                 label_text(hide?Id::hud_shortcut_hide:Id::hud_shortcut_reveal);
                 ImGui::SetCursorScreenPos(ImVec2(row.x+label_w+gap,row.y));
                 if(pill_button("##bind",recording_.target==i?text(Id::record):name.c_str(),key_w,row_h,recording_.target==i,true)){
-                    recording_={i,false};
+                    recording_.clear();recording_.target=i;
                 }
                 ImGui::SameLine(0.0f,gap);
                 if(pill_button("##def",text(Id::default_key),def_w,row_h,false,true)){
@@ -1208,7 +1306,7 @@ class Renderer {
                 vspace(2.0f);
             }else{
                 note(hide?Id::hud_shortcut_hide:Id::hud_shortcut_reveal);
-                if(ImGui::Button(recording_.target==i?text(Id::record):name.c_str()))recording_={i,false};
+                if(ImGui::Button(recording_.target==i?text(Id::record):name.c_str())){recording_.clear();recording_.target=i;}
                 ImGui::SameLine();
                 if(ImGui::Button(text(Id::default_key))){
                     recording_.clear();
@@ -1243,10 +1341,25 @@ public:
         const auto revision=state.revision();
         if(revision_!=revision){recording_.clear();revision_=revision;}
     }
-    bool recording()const{return recording_.target>=0;}
+    bool recording()const{return recording_.target>=0||recording_.pad_target>=0;}
+    bool gamepad_recording()const{return recording_.pad_target>=0;}
     void record_key(wuwa_keys::Binding binding){
         auto v=wuwa_settings::store.get();
         if(recording_.apply(v,binding))save(v);
+    }
+    void record_gamepad(WORD buttons){
+        if(recording_.pad_target<0)return;
+        if(buttons&XINPUT_GAMEPAD_START){recording_.pad_target=-1;recording_.pad_buttons=0;recording_.invalid=false;return;}
+        const WORD allowed=static_cast<WORD>(wuwa_settings::gamepad_binding_allowed);
+        const WORD added=static_cast<WORD>(buttons&allowed);
+        if(added){recording_.pad_buttons|=added;recording_.invalid=false;}
+        if(recording_.pad_buttons&&(buttons&allowed)==0){
+            auto v=wuwa_settings::store.get();
+            if(wuwa_settings::assign_gamepad_binding_at(v,recording_.pad_target,recording_.pad_buttons)){
+                recording_.pad_target=-1;recording_.pad_buttons=0;recording_.invalid=false;
+                save(v);
+            }else{recording_.pad_buttons=0;recording_.invalid=true;}
+        }
     }
     void draw_gdi_open_notice(){
         sync();
@@ -1283,6 +1396,7 @@ public:
     }
     void draw_settings_contents(HWND window){
         sync();
+        if(recording_.pad_target>=0)record_gamepad(wuwa_panel_pad::observed_buttons.load(std::memory_order_relaxed));
         auto v=wuwa_settings::store.get();
         refresh_language(v.language);
         const bool framed=has_custom_draw();
@@ -1369,14 +1483,14 @@ public:
                 active_ext->desc.render_tab(active_ext->desc.user_data,&ui_api,this);
             }else if(!framed&&ext_tabs.empty()&&table->BeginTabBar){
                 if(ImGui::BeginTabBar("##camera_pages")){
-                    constexpr std::array pages{Id::general,Id::first_person,Id::shoulder};
-                    constexpr std::array page_ids{"###general","###first_person","###shoulder"};
+                    constexpr std::array pages{Id::general,Id::first_person,Id::shoulder,Id::freecam_tab};
+                    constexpr std::array page_ids{"###general","###first_person","###shoulder","###freecam"};
                     for(size_t i=0;i<pages.size();++i){
                         const auto name=std::string(text(pages[i]))+page_ids[i];
                         if(ImGui::BeginTabItem(name.c_str())){
-                            const auto selected=i==0?Page::general:i==1?Page::first_person:Page::shoulder;
+                            const auto selected=i==0?Page::general:i==1?Page::first_person:i==2?Page::shoulder:Page::freecam;
                             if(page_!=selected){page_=selected;recording_.clear();}
-                            changed|=i==0?general(v):i==1?first_person(v):shoulder(v);
+                            changed|=i==0?general(v):i==1?first_person(v):i==2?shoulder(v):freecam(v);
                             ImGui::EndTabItem();
                         }
                     }
@@ -1384,10 +1498,10 @@ public:
                 }
             }else{
                 const float gap=10.0f;
-                const float tab_w=(std::max)(1.0f,(avail-gap*2.0f)/3.0f);
-                constexpr std::array pages{Id::general,Id::first_person,Id::shoulder};
-                constexpr std::array tab_ids{"##tab_gen","##tab_fp","##tab_sh"};
-                constexpr std::array targets{Page::general,Page::first_person,Page::shoulder};
+                const float tab_w=(std::max)(1.0f,(avail-gap*3.0f)/4.0f);
+                constexpr std::array pages{Id::general,Id::first_person,Id::shoulder,Id::freecam_tab};
+                constexpr std::array tab_ids{"##tab_gen","##tab_fp","##tab_sh","##tab_fc"};
+                constexpr std::array targets{Page::general,Page::first_person,Page::shoulder,Page::freecam};
                 for(size_t i=0;i<pages.size();++i){
                     if(i)ImGui::SameLine(0.0f,gap);
                     const bool selected=page_==targets[i];
@@ -1398,7 +1512,7 @@ public:
                     }
                 }
                 vspace(8.0f);
-                changed|=page_==Page::general?general(v):page_==Page::first_person?first_person(v):shoulder(v);
+                changed|=page_==Page::general?general(v):page_==Page::first_person?first_person(v):page_==Page::shoulder?shoulder(v):freecam(v);
             }
             if(framed||!ext_tabs.empty())vspace(8.0f);
             if(!active_ext)changed|=bindings(v);

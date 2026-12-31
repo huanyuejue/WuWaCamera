@@ -3,9 +3,11 @@
 #include <Xinput.h>
 #include <cstdint>
 #include <cstdlib>
+#include <atomic>
 #include <vector>
 
 namespace wuwa_touchpad {
+inline std::atomic<HANDLE> own_handle{nullptr};
 enum class Direction { none, up, down };
 class Swipe {
     int contact_=-1, start_x_{}, start_y_{}, dx_{}, up_{};
@@ -84,6 +86,46 @@ inline WORD pad_buttons(bool dualsense,const BYTE* data,DWORD size){
     if(b[1]&0x80)mask|=XINPUT_GAMEPAD_RIGHT_THUMB;
     return mask;
 }
+struct Axes { int lx=128,ly=128,rx=128,ry=128,lt=0,rt=0; };
+inline bool pad_axes(bool dualsense,const BYTE* data,DWORD size,Axes& out){
+    if(!data)return false;
+    const BYTE* stick=nullptr;int left_trigger=-1,right_trigger=-1;
+    if(data[0]==1&&size>=10){
+        stick=data+1;left_trigger=dualsense?5:8;right_trigger=dualsense?6:9;
+    }else if(dualsense&&data[0]==0x31&&size>=78){
+        stick=data+2;left_trigger=6;right_trigger=7;
+    }else if(!dualsense&&data[0]==0x11&&size>=78){
+        stick=data+3;left_trigger=10;right_trigger=11;
+    }
+    if(!stick||left_trigger<0||right_trigger<0)return false;
+    const Axes next{stick[0],stick[1],stick[2],stick[3],data[left_trigger],data[right_trigger]};
+    out=next;return true;
+}
+// I write a neutral report only into the game's RawInput copy; my own touchpad handle keeps reading real input.
+inline bool neutral_sony_report(bool dualsense,BYTE* data,DWORD size){
+    if(!data||size<10)return false;
+    int sticks=-1,triggers_l=-1,triggers_r=-1,buttons=-1;
+    if(data[0]==1&&size>=10){
+        sticks=1;buttons=dualsense?8:5;triggers_l=dualsense?5:8;triggers_r=dualsense?6:9;
+    }else if(dualsense&&data[0]==0x31&&size>=78){
+        sticks=2;triggers_l=6;triggers_r=7;buttons=9;
+    }else if(!dualsense&&data[0]==0x11&&size>=78){
+        sticks=3;triggers_l=10;triggers_r=11;buttons=7;
+    }else return false;
+    for(int i=0;i<4;++i)data[sticks+i]=0x80;
+    data[triggers_l]=0;data[triggers_r]=0;
+    data[buttons]=0x08;
+    if(size>static_cast<DWORD>(buttons+1))data[buttons+1]=0;
+    if(size>static_cast<DWORD>(buttons+2))data[buttons+2]=0;
+    return true;
+}
+inline bool neutral_sony_report_auto(BYTE* data,DWORD size){
+    if(!data||size<10)return false;
+    if(data[0]==0x31)return neutral_sony_report(true,data,size);
+    if(data[0]==0x11)return neutral_sony_report(false,data,size);
+    // Report id 0x01 is shared by DS4 and DualSense USB layouts; without a device handle I cannot neutralize both safely.
+    return false;
+}
 inline bool left_centered(bool dualsense,const BYTE* data,DWORD size){
     if(size<8)return false;
     const BYTE* stick=nullptr;
@@ -100,6 +142,7 @@ class Reader {
     uint64_t next_scan_{},centered_tick_{};
     Swipe gesture_;
     WORD buttons_{};
+    Axes axes_{};
     void connect(){
         UINT count=0;
         if(GetRawInputDeviceList(nullptr,&count,sizeof(RAWINPUTDEVICELIST))!=0||!count)return;
@@ -122,7 +165,7 @@ class Reader {
             if(GetRawInputDeviceInfoW(id,RIDI_DEVICENAME,path,&length)==UINT(-1))continue;
             // A separate read-only handle leaves the game's raw-input registration and output reports alone.
             device_=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);
-            if(device_!=INVALID_HANDLE_VALUE)return;
+            if(device_!=INVALID_HANDLE_VALUE){own_handle.store(device_,std::memory_order_release);return;}
         }
     }
 public:
@@ -139,12 +182,14 @@ public:
             pending_=false;
         }
         CloseHandle(device_);
+        if(own_handle.load(std::memory_order_relaxed)==device_)own_handle.store(nullptr,std::memory_order_release);
         device_=INVALID_HANDLE_VALUE;
         gesture_={};
-        buttons_=0;centered_tick_=0;
+        buttons_=0;axes_={};centered_tick_=0;
     }
     bool connected()const{return device_!=INVALID_HANDLE_VALUE;}
     WORD buttons()const{return buttons_;}
+    Axes axes()const{return axes_;}
     bool centered(uint64_t now)const{return centered_tick_&&now-centered_tick_<=100;}
     Direction poll(uint64_t now,bool track_swipe=true){
         if(!track_swipe)gesture_={};
@@ -175,6 +220,8 @@ public:
                 }
             }
             buttons_=pad_buttons(dualsense_,buffer_,bytes);
+            Axes axes;
+            if(pad_axes(dualsense_,buffer_,bytes,axes))axes_=axes;
             centered_tick_=left_centered(dualsense_,buffer_,bytes)?now:0;
             if(track_swipe){
                 const auto dir=gesture_.report(dualsense_,buffer_,bytes,now);

@@ -99,6 +99,22 @@ struct Cache {
     uint64_t tick{};
     bool valid{};
 };
+#ifdef WUWA_SETTINGS_PANEL
+inline wuwa_settings::FreecamEnvironment classify_freecam_environment(const wuwa_gameplay::State& guard,uintptr_t base,bool ready){
+    using E=wuwa_settings::FreecamEnvironment;
+    if(!guard.readable)return E::loading;
+    const char* reason=guard.reason?guard.reason:"";
+    if(!std::strcmp(reason,"PANEL_CAMERA_PREVIEW"))return E::menu;
+    if(wuwa_gameplay::realtime_story_view(guard,base))return E::story;
+    if(guard.allowed)return ready?E::open_world:E::not_ready;
+    if(guard.cursor_visible)return E::menu;
+    if(!std::strcmp(reason,"CAMERA_TRANSITION")||!std::strcmp(reason,"INPUT_IGNORED"))return E::cutscene;
+    if(!std::strcmp(reason,"UNSUPPORTED_NATIVE_CAMERA_TARGET")||!std::strcmp(reason,"NON_PAWN_VIEW_TARGET"))return E::special_camera;
+    if(!std::strcmp(reason,"UNSUPPORTED_NATIVE_PAWN_TYPE"))return E::special_character;
+    if(!std::strcmp(reason,"NO_CAMERA_MANAGER")||!std::strcmp(reason,"NO_VIEW_TARGET")||std::strstr(reason,"READ_FAILED"))return E::loading;
+    return E::unknown;
+}
+#endif
 class Pipeline {
 #ifdef WUWA_SIDE_FIXTURE
     friend struct ObserverEyeFixture;
@@ -296,6 +312,14 @@ class Pipeline {
     wuwa_body_look::IdleHairClearance idle_hair_clearance_;
     wuwa_fp_framing::Policy view_framing_;
     uint64_t suizhe_look_frames_{},suizhe_mouse_frames_{},suizhe_stick_frames_{};
+    bool freecam_engaged_{};
+    int freecam_saved_mode_{};
+    int freecam_saved_desired_{};
+    bool last_freecam_story_{};
+    uintptr_t last_target_vtable_rva_{},last_target_class_rva_{};
+    int freecam_terminal_reason_{},freecam_terminal_exit_cause_{};
+    wuwa_gameplay::State freecam_exit_guard_{};
+    bool freecam_exit_guard_valid_{};
 #endif
     wuwa_gameplay::State stable_guard;
     std::array<uint64_t,5> role_counts{};
@@ -499,6 +523,14 @@ public:
 #endif
     void stop() {
         wuwa_render_witness::bus.clear();
+#ifdef WUWA_SETTINGS_PANEL
+        wuwa_freecam_banner::hide();
+        wuwa_settings::freecam_notice_kind.store(0,std::memory_order_release);
+        wuwa_settings::freecam_notice_until_ms.store(0,std::memory_order_release);
+        wuwa_freecam::freecam.abort();
+        wuwa_settings::hud_freecam_hide.store(false,std::memory_order_release);
+        freecam_engaged_=false;
+#endif
 #ifdef WUWA_BODY_MANAGED_FACING
         wuwa_view_guard::guard.clear();
 #endif
@@ -548,6 +580,33 @@ public:
             if(fov_override)output->fov=static_cast<float>(fov_override);return true; }
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
+#ifdef WUWA_SETTINGS_PANEL
+    // I restore the selection the user had before the free camera and let the normal pipeline reacquire its view from scratch.
+    void finish_freecam(bool restore,uint64_t now){
+        auto& fc=wuwa_freecam::freecam;
+        const int saved_mode=freecam_saved_mode_,saved_desired=freecam_saved_desired_;
+        freecam_terminal_exit_cause_=fc.exit_cause();
+        const bool was_engaged=freecam_engaged_;
+        fc.complete_exit();
+        if(was_engaged&&wuwa_settings::store.get().freecam_notify)wuwa_settings::notify_freecam(2,GetTickCount64());
+        wuwa_settings::hud_freecam_hide.store(false,std::memory_order_release);
+        freecam_engaged_=false;
+        if(restore&&(saved_mode==0||saved_mode==3||saved_mode==4||saved_mode==5)&&session.select(saved_mode)){
+            input.selected(saved_mode,now,false);
+            input.desired_mode.store(saved_desired,std::memory_order_relaxed);
+        }
+        wuwa_fade::gate.clear();
+        wuwa_render_witness::bus.clear();
+        wuwa_shoulder_zoom::control.publish({});
+        wuwa_settings::follow_state=wuwa_settings::FollowState::off;
+        wuwa_settings::swimming_auto_follow=false;
+        transition.reset(true);
+        cache.valid=false;
+        stable_frames=0;
+        input.eligible.store(false);
+        reset_tracking();
+    }
+#endif
     bool process(uintptr_t player,wuwa_native::ViewHeader* output,const wuwa_native::ViewHeader& original,
                  uintptr_t site,int32_t pass,int32_t index,const wuwa_projection::Stack& stack,uintptr_t base,
                  HWND candidate,bool write_approved) {
@@ -650,6 +709,16 @@ public:
         if(role==wuwa_projection::Role::begin_main)cursor_presence.observe(guard.allowed,guard.cursor_visible);
 #endif
         last_guard=guard;
+#ifdef WUWA_SETTINGS_PANEL
+        last_target_vtable_rva_=guard.target_vtable&&base?guard.target_vtable-base:0;
+        last_target_class_rva_=guard.target_class&&base?guard.target_class-base:0;
+        const bool freecam_story=wuwa_gameplay::realtime_story_view(guard,base)&&wuwa_settings::store.active().freecam_story_enabled;
+        last_freecam_story_=freecam_story;
+        const bool freecam_environment_ready=anchor.actor_readable&&input.installed.load()&&input.enabled.load();
+        wuwa_settings::publish_freecam_environment(classify_freecam_environment(guard,base,freecam_environment_ready));
+#else
+        constexpr bool freecam_story=false;
+#endif
         observe(player,anchor,guard);
         if (std::strstr(anchor.status,"READ_FAILED") || std::strstr(guard.reason,"READ_FAILED") ||
             std::strcmp(anchor.status,"ROOT_POSITION_INVALID")==0) {
@@ -657,6 +726,13 @@ public:
             // Reacquire only data; executable fingerprints and installed hooks remain unchanged.
             reason="WAITING_FOR_READABLE_ACTOR_CAMERA";input.eligible=false;stable_frames=0;
             returning_from_game_camera=false;
+#ifdef WUWA_SETTINGS_PANEL
+            if(role==wuwa_projection::Role::begin_main){
+                if(wuwa_freecam::freecam.active()||freecam_engaged_){freecam_terminal_reason_=2;finish_freecam(freecam_engaged_,GetTickCount64());}
+                wuwa_freecam::freecam.set_armed(false);
+                wuwa_freecam::freecam.service_idle();
+            }
+#endif
             input.suspend(role==wuwa_projection::Role::begin_main);cache.valid=false;reset_tracking();return false;
         }
         const auto now=GetTickCount64();
@@ -664,7 +740,7 @@ public:
         if (role==wuwa_projection::Role::scene) {
             ++scenes;
             if (!view_thread) view_thread=GetCurrentThreadId();
-            if (candidate && guard.allowed && (!input.installed.load() || input.window != candidate)) {
+            if (candidate && (guard.allowed||freecam_story) && (!input.installed.load() || input.window != candidate)) {
                 if (wuwa_window::install(input, candidate)) {
                     window_attempted = true;
                 } else if (!window_attempted) {
@@ -705,7 +781,24 @@ public:
             }
         }
 #endif
+#ifdef WUWA_SETTINGS_PANEL
+        const bool freecam_story_view_available=wuwa_gameplay::realtime_story_view(guard,base);
+        const bool freecam_story_state=freecam_story&&anchor.actor_readable&&input.installed.load()&&input.enabled.load();
+        const bool freecam_ui_blocked=guard.cursor_visible&&!guard.allowed&&!freecam_story_view_available;
+#else
+        constexpr bool freecam_story_state=false;
+#endif
         if (!guard.allowed || !anchor.actor_readable || !input.installed.load() || !input.enabled.load()) {
+#ifdef WUWA_SETTINGS_PANEL
+            if(role==wuwa_projection::Role::begin_main&&!freecam_story_state){
+                if(wuwa_freecam::freecam.active()||freecam_engaged_){
+                    freecam_terminal_reason_=2;freecam_exit_guard_=guard;freecam_exit_guard_valid_=true;
+                    finish_freecam(freecam_engaged_,now);
+                }
+                wuwa_freecam::freecam.set_armed(false);
+                wuwa_freecam::freecam.service_idle();
+            }
+#endif
             returning_from_game_camera=input.installed&&input.enabled&&anchor.actor_readable&&same_camera_owner&&
                 (std::strcmp(guard.reason,"CAMERA_TRANSITION")==0||std::strcmp(guard.reason,"UNSUPPORTED_NATIVE_CAMERA_TARGET")==0);
 #ifdef WUWA_SETTINGS_PANEL
@@ -728,9 +821,101 @@ public:
             wuwa_settings::gamepad_cycle_allowed.store(false,std::memory_order_release);
             wuwa_settings::gamepad_cycle_requests.store(0,std::memory_order_release);
 #endif
-            input.eligible.store(false); stable_frames=0; input.suspend(role==wuwa_projection::Role::begin_main); cache.valid=false;reset_tracking();return false;
+            input.eligible.store(false); stable_frames=0; input.suspend(role==wuwa_projection::Role::begin_main); cache.valid=false;reset_tracking();
+            if(!freecam_story_state)return false;
         }
         if (GetCurrentThreadId()!=view_thread) { ++blocked[4]; reason="OTHER_VIEW_THREAD"; return false; }
+#ifdef WUWA_SETTINGS_PANEL
+        {
+            auto& fc=wuwa_freecam::freecam;
+            const bool fc_main=role==wuwa_projection::Role::begin_main;
+            if(fc_main){
+                const auto fc_settings=wuwa_settings::store.active();
+                fc.configure_activation(static_cast<UINT>(fc_settings.freecam_toggle_key),static_cast<uint32_t>(fc_settings.freecam_toggle_modifiers),static_cast<WORD>(fc_settings.freecam_toggle_pad_buttons));
+                if(freecam_ui_blocked){
+                    if(fc.active()||freecam_engaged_){freecam_terminal_reason_=2;finish_freecam(freecam_engaged_,now);}
+                    fc.set_armed(false);
+                    fc.service_idle();
+                }else if(fc.active()&&fc.exit_requested()){freecam_terminal_reason_=1;finish_freecam(freecam_engaged_,now);}
+                else if(!fc.active()){
+                    if(freecam_engaged_){freecam_terminal_reason_=5;finish_freecam(true,now);}
+                    fc.set_armed(true);
+                    fc.service_idle();
+                }
+                if(!freecam_ui_blocked&&fc.active()){
+                    if(!freecam_engaged_){
+                        const int prior=session.selected_mode();
+                        wuwa_freecam::View start{};
+                        const auto copy_pose=[&](const wuwa_native::Pose& source){
+                            for(size_t i=0;i<3;++i){start.pose.location[i]=source.location[i];start.pose.rotation[i]=source.rotation[i];}
+                        };
+                        copy_pose(original.pose);
+                        start.fov=original.fov;
+                        if((prior==3||prior==4||prior==5)&&cache.valid&&cache.player==player&&same_anchor_owner(cache.anchor,anchor)&&
+                           now>=cache.tick&&now-cache.tick<=250){
+                            copy_pose(cache.solved);
+                            if(std::isfinite(cache.render_fov)&&cache.render_fov>1.0f&&cache.render_fov<179.0f)start.fov=cache.render_fov;
+                        }
+                        freecam_saved_mode_=prior;
+                        freecam_saved_desired_=input.desired_mode.load();
+                        freecam_engaged_=true;
+                        wuwa_freecam::Controller::Options fc_options;
+                        fc_options.fov=fc_settings.freecam_fov;
+                        fc_options.speed_mps=fc_settings.freecam_speed_mps;
+                        fc_options.boost_mps=fc_settings.freecam_boost_mps;
+                        fc_options.slow_mps=fc_settings.freecam_slow_mps;
+                        fc_options.range_m=fc_settings.freecam_range_m;
+                        fc_options.cursor_look=!guard.allowed;
+                        if(fc_options.cursor_look){
+                            RECT rc{};const HWND window=input.window.load();
+                            if(window&&GetClientRect(window,&rc)){
+                                POINT center{(rc.left+rc.right)/2,(rc.top+rc.bottom)/2};
+                                if(ClientToScreen(window,&center)){fc_options.cursor_center_x=center.x;fc_options.cursor_center_y=center.y;}
+                            }
+                        }
+                        freecam_terminal_reason_=0;freecam_terminal_exit_cause_=0;freecam_exit_guard_valid_=false;
+                        fc.begin_session(start,anchor.pivot,fc_options);
+                        if(fc_settings.freecam_notify)wuwa_settings::notify_freecam(1,GetTickCount64());
+                        wuwa_settings::hud_freecam_hide.store(fc_settings.freecam_hide_hud,std::memory_order_release);
+                        (void)session.select(0);
+                        input.selected(0,now,false);
+                        release_body_control();
+                        wuwa_fade::gate.clear();
+                        wuwa_switch_fade::state.clear();
+                        wuwa_render_witness::bus.clear();
+                        wuwa_shoulder_zoom::control.publish({});
+                        wuwa_swim_surface::state.publish({});
+#ifdef WUWA_BODY_MANAGED_FACING
+                        wuwa_view_guard::guard.clear();
+#endif
+                        input.cancel_cinema();
+                        wuwa_settings::follow_state=wuwa_settings::FollowState::off;
+                        wuwa_settings::swimming_auto_follow=false;
+                        transition.reset(true);cache.valid=false;stable_frames=0;input.eligible.store(false);reset_tracking();
+                    }
+                    const uint64_t fc_now=GetTickCount64();
+                    const auto view=fc.update(fc_now,anchor.pivot);
+                    if(fc.exit_requested()){freecam_terminal_reason_=1;finish_freecam(true,fc_now);return false;}
+                    if(!wuwa_freecam::valid_view(view)){freecam_terminal_reason_=3;reason="FREE_CAMERA_POSE_INVALID";finish_freecam(true,fc_now);return false;}
+                    wuwa_native::Pose pose{};
+                    for(size_t i=0;i<3;++i){pose.location[i]=view.pose.location[i];pose.rotation[i]=view.pose.rotation[i];}
+                    if(!write(output,pose,view.fov,true)){reason="FREE_CAMERA_WRITE_FAILED";++blocked[7];return false;}
+                    ++writes;
+                    reason="FREE_CAMERA_ACTIVE";
+                    return true;
+                }
+            }else if(!freecam_ui_blocked&&fc.active()){
+                if(freecam_engaged_&&(role==wuwa_projection::Role::supporting||role==wuwa_projection::Role::scene)&&fc.has_view()){
+                    const auto view=fc.current();
+                    wuwa_native::Pose pose{};
+                    for(size_t i=0;i<3;++i){pose.location[i]=view.pose.location[i];pose.rotation[i]=view.pose.rotation[i];}
+                    if(write(output,pose,view.fov,true)){++writes;return true;}
+                }
+                return false;
+            }
+        }
+#endif
+        if(!guard.allowed)return false;
 #ifdef WUWA_FIRST_PERSON_PROBE
 #ifdef WUWA_SETTINGS_PANEL
         const bool fp_module_enabled=wuwa_settings::store.get().enable_first_person;
@@ -3229,6 +3414,34 @@ public:
         file << ",\"object_observations\":[";
         for (size_t i=0;i<observation_count;++i) { if (i) file<<','; report_observation(file,observations[i]); }
         file << ']';
+#ifdef WUWA_SETTINGS_PANEL
+        {
+            const auto& fc=wuwa_freecam::freecam;
+            file<<",\"free_camera\":{\"active\":"<<(fc.active()?"true":"false")
+                <<",\"raw_hook\":"<<(fc.raw_hook_installed()?"true":"false")
+                <<",\"pad_hook\":"<<(fc.pad_hook_installed()?"true":"false")
+                <<",\"raw_records\":"<<fc.raw_records()<<",\"raw_motion\":"<<fc.raw_motion_records()
+                <<",\"wm_mouse_messages\":"<<fc.wm_mouse_messages()<<",\"raw_wheel\":"<<fc.raw_wheel_records()<<",\"hid_records\":"<<fc.hid_records()<<",\"hid_gate_hook\":"<<(fc.hid_gate_hook_installed()?"true":"false")<<",\"hid_gate_reads\":"<<fc.hid_gate_reads()
+                <<",\"saved_mode\":"<<freecam_saved_mode_<<",\"saved_desired\":"<<freecam_saved_desired_
+                <<",\"engaged\":"<<(freecam_engaged_?"true":"false")
+                <<",\"story_view\":"<<(last_freecam_story_?"true":"false")
+                <<",\"target_vtable_rva\":"<<capture::quoted(capture::hex(last_target_vtable_rva_))
+                <<",\"target_class_rva\":"<<capture::quoted(capture::hex(last_target_class_rva_))
+                <<",\"armed\":"<<(fc.armed()?"true":"false")<<",\"pad_gate\":"<<(fc.pad_gate()?"true":"false")
+                <<",\"configured_key\":"<<fc.configured_key()<<",\"configured_mods\":"<<fc.configured_modifiers()<<",\"configured_chord\":"<<fc.configured_chord()
+                <<",\"key_attempts\":"<<fc.diag_key_attempts()<<",\"key_entries\":"<<fc.diag_key_entries()
+                <<",\"pad_reads\":"<<fc.diag_pad_reads()<<",\"pad_chords\":"<<fc.diag_pad_chords()<<",\"pad_entries\":"<<fc.diag_pad_entries()
+                <<",\"exit_cause\":"<<fc.exit_cause()<<",\"exit_key\":"<<fc.diag_exit_key()<<",\"exit_pad\":"<<fc.diag_exit_pad()
+                <<",\"terminal_reason\":"<<freecam_terminal_reason_<<",\"terminal_exit_cause\":"<<freecam_terminal_exit_cause_
+                <<",\"exit_guard_valid\":"<<(freecam_exit_guard_valid_?"true":"false")
+                <<",\"exit_guard_allowed\":"<<(freecam_exit_guard_.allowed?"true":"false")
+                <<",\"exit_guard_reason\":"<<capture::quoted(freecam_exit_guard_valid_?freecam_exit_guard_.reason:"")
+                <<",\"exit_guard_cursor\":"<<freecam_exit_guard_.cursor_flags
+                <<",\"exit_guard_ignore_move\":"<<static_cast<unsigned>(freecam_exit_guard_.ignore_move)
+                <<",\"exit_guard_ignore_look\":"<<static_cast<unsigned>(freecam_exit_guard_.ignore_look)
+                <<",\"exit_guard_pending\":"<<capture::quoted(capture::hex(freecam_exit_guard_.pending))<<'}';
+        }
+#endif
     }
 };
 }

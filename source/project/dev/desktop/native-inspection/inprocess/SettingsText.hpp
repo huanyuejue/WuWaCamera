@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <string>
 #include <string_view>
 #include <algorithm>
 
@@ -18,7 +19,8 @@ enum class Id {
     shoulder_idle_cinema,shoulder_idle_delay_short,fp_sensory,fp_autofocus,eye_advanced,eye_forward_cm,eye_vertical_cm,
     combat_off,combat_fp_shoulder,combat_fp_orig,combat_all_orig,
     combat_help_0,combat_help_1,combat_help_2,combat_help_3,
-    fp_headbob,fp_headbob_off,fp_autofocus_help,diag_log_hint,fp_listener,fp_distortion,fp_distortion_help,panini_paused,panini_checking,body_adaptive,body_adaptive_help,diag_mask,hud_shortcuts,hud_shortcut_reveal,hud_shortcut_hide,hud_shortcut_help,ps_camera,ps_hud,ps_nav,xb_camera,xb_nav,xb_hud,count
+    fp_headbob,fp_headbob_off,fp_autofocus_help,diag_log_hint,fp_listener,fp_distortion,fp_distortion_help,panini_paused,panini_checking,body_adaptive,body_adaptive_help,diag_mask,hud_shortcuts,hud_shortcut_reveal,hud_shortcut_hide,hud_shortcut_help,ps_camera,ps_hud,ps_nav,xb_camera,xb_nav,xb_hud,
+    freecam_tab,freecam_toggle_keyboard,freecam_toggle_gamepad,freecam_story_enabled,freecam_notify,freecam_auto_hide_hud,freecam_fov,freecam_move_speed,freecam_boost_speed,freecam_slow_speed,freecam_range,freecam_hint_keyboard,freecam_hint_gamepad,freecam_keys_title,freecam_pad_xbox_1,freecam_pad_xbox_2,freecam_pad_ps_1,freecam_pad_ps_2,freecam_pad_record_help,freecam_notice_entered,freecam_notice_exited,freecam_notice_unavailable,freecam_env_unknown,freecam_env_open_world,freecam_env_story,freecam_env_cutscene,freecam_env_special_camera,freecam_env_special_character,freecam_env_menu,freecam_env_loading,freecam_env_not_ready,count
 };
 inline constexpr std::array<std::array<const wchar_t*,3>,static_cast<size_t>(Id::count)> entries{{
     {L"相机设置 · V1.3.5",L"Camera settings · V1.3.5",L"カメラ設定・V1.3.5"},
@@ -220,6 +222,37 @@ inline constexpr std::array<std::array<const wchar_t*,3>,static_cast<size_t>(Id:
     {L"LB + LS　短按切视角，长按 0.6 秒打开设置",L"LB + LS   Tap to cycle, hold 0.6s for settings",L"LB + LS　短押しで視点切替、0.6秒長押しで設定"},
     {L"LB/RB 切页　方向键移动　A 确认　B 返回",L"LB/RB tabs   D-pad move   A select   B back",L"LB/RB タブ　方向キー 移動　A 決定　B 戻る"},
     {L"LB + RS　短按显示 5 秒，长按 0.6 秒切换全部隐藏",L"LB + RS   Tap: show 5s, hold 0.6s: toggle hide all",L"LB + RS　短押しで5秒表示、0.6秒長押しで全非表示切替"},
+    {L"自由视角",L"Free Camera",L"フリーカメラ"},
+    {L"激活键（键鼠）",L"Activate key (KB/M)",L"起動キー（KB/M）"},
+    {L"激活键（手柄）",L"Activate key (Pad)",L"起動キー（パッド）"},
+    {L"剧情状态可激活",L"Allow in story dialogue",L"ストーリー会話で有効"},
+    {L"显示顶部状态提示",L"Show top status banner",L"上部にステータスバナーを表示"},
+    {L"自动隐藏UI",L"Hide UI automatically",L"UI を自動で隠す"},
+    {L"进入时视野 FOV：%d°",L"Entry FOV: %d°",L"開始時 FOV：%d°"},
+    {L"镜头移动速度：%d 米/秒",L"Camera speed: %d m/s",L"カメラ移動速度：%d m/s"},
+    {L"加速速度（Shift / RB）：%d 米/秒",L"Boost speed (Shift / RB): %d m/s",L"加速速度（Shift / RB）：%d m/s"},
+    {L"减速速度（Ctrl / LB）：%d 米/秒",L"Slow speed (Ctrl / LB): %d m/s",L"減速速度（Ctrl / LB）：%d m/s"},
+    {L"活动范围：%d 米",L"Range: %d m",L"可動範囲：%d m"},
+    {L"WASD 移动 · Q/E 升降 · Shift 加速 · Ctrl 减速\n鼠标控制方向 · %ls 切换 · Esc 退出",L"WASD move · Q/E up/down · Shift boost · Ctrl slow\nMouse look · %ls toggle · Esc exit",L"WASD 移動 · Q/E 昇降 · Shift 加速 · Ctrl 減速\nマウスで視点 · %ls 切替 · Esc 終了"},
+    {L"左摇杆移动 · 右摇杆视角 · RT/LT 升降\nRB 加速 · LB 减速 · %ls 切换 · B 退出",L"Left stick move · Right stick look · RT/LT up/down\nRB boost · LB slow · %ls toggle · B exit",L"左スティック移動 · 右スティック視点 · RT/LT 昇降\nRB 加速 · LB 減速 · %ls 切替 · B 終了"},
+    {L"自由视角按键",L"Free Camera controls",L"フリーカメラ操作"},
+    {L"左摇杆移动 · 右摇杆视角 · RT/LT 升降",L"Left stick move · Right stick look · RT/LT up/down",L"左スティック移動 · 右スティック視点 · RT/LT 昇降"},
+    {L"RB 加速 · LB 减速 · %ls 切换 · B 退出",L"RB boost · LB slow · %ls toggle · B exit",L"RB 加速 · LB 減速 · %ls 切替 · B 終了"},
+    {L"左摇杆移动 · 右摇杆视角 · R2/L2 升降",L"Left stick move · Right stick look · R2/L2 up/down",L"左スティック移動 · 右スティック視点 · R2/L2 昇降"},
+    {L"R1 加速 · L1 减速 · %ls 切换 · ○ 退出",L"R1 boost · L1 slow · %ls toggle · ○ exit",L"R1 加速 · L1 減速 · %ls 切替 · ○ 終了"},
+    {L"按手柄按键（可同时按两个），按 Start 取消",L"Press gamepad button(s), up to two; Start cancels",L"パッドのボタンを押して割当（2つまで同時可）、Start で取消"},
+    {L"自由视角已激活",L"Free camera activated",L"フリーカメラを有効にしました"},
+    {L"已退出自由视角",L"Free camera off",L"フリーカメラを終了しました"},
+    {L"自由视角不可用",L"Free camera unavailable",L"フリーカメラは使用できません"},
+    {L"当前模式",L"Current mode",L"現在のモード"},
+    {L"大世界",L"Open world",L"オープンワールド"},
+    {L"剧情模式",L"Story mode",L"ストーリーモード"},
+    {L"过场模式",L"Cutscene",L"カットシーン"},
+    {L"特殊镜头模式",L"Special camera",L"特殊カメラ"},
+    {L"特殊角色模式",L"Special character",L"特殊キャラクター"},
+    {L"界面模式",L"Menu",L"メニュー"},
+    {L"加载中",L"Loading",L"読み込み中"},
+    {L"未就绪",L"Not ready",L"準備中"},
 }};
 inline const wchar_t* diagnostic_zh(std::string_view code){
     if(code=="RUNTIME_IDENTITY_MISMATCH")return L"运行库版本未通过校验";
@@ -460,7 +493,60 @@ inline const wchar_t* get(Id id,int language){
     case Id::dynamic_fov_scope: return std::array{L"어깨 너머 전용 · 부드럽게 변화, 끄면 복원",L"Только через плечо; плавный переход, выкл. — сброс",L"僅影響越肩視角；平緩變化，關閉後恢復"}[index];
     case Id::free_look: return std::array{L"카메라 잠금 해제",L"Свободная камера",L"鏡頭解鎖"}[index];
     case Id::free_look_help: return std::array{L"일부 시점 고정 장면에서 자유롭게 회전 가능",L"Свободный обзор в части сцен с фиксацией камеры",L"開啟後可在部分鎖定視角的場景中自由轉動鏡頭"}[index];
+    case Id::freecam_tab: return std::array{L"자유 시점",L"Свободная камера",L"自由視角"}[index];
+    case Id::freecam_toggle_keyboard: return std::array{L"활성화 키(KB/M)",L"Клавиша (KB/M)",L"啟用鍵（鍵鼠）"}[index];
+    case Id::freecam_toggle_gamepad: return std::array{L"활성화 키(패드)",L"Клавиша (геймпад)",L"啟用鍵（手把）"}[index];
+    case Id::freecam_story_enabled: return std::array{L"스토리 대화에서 활성화",L"В сюжетных диалогах",L"劇情狀態可啟用"}[index];
+    case Id::freecam_notify: return std::array{L"상단 상태 배너 표시",L"Показывать верхний баннер",L"顯示頂部狀態提示"}[index];
+    case Id::freecam_auto_hide_hud: return std::array{L"UI 자동 숨기기",L"Автоматически скрывать UI",L"自動隱藏UI"}[index];
+    case Id::freecam_fov: return std::array{L"진입 시야 FOV: %d°",L"FOV при входе: %d°",L"進入時視野 FOV：%d°"}[index];
+    case Id::freecam_move_speed: return std::array{L"카메라 이동 속도: %d m/s",L"Скорость камеры: %d м/с",L"鏡頭移動速度：%d 公尺/秒"}[index];
+    case Id::freecam_boost_speed: return std::array{L"가속 속도(Shift / RB): %d m/s",L"Скорость ускорения (Shift / RB): %d м/с",L"加速速度（Shift / RB）：%d 公尺/秒"}[index];
+    case Id::freecam_slow_speed: return std::array{L"감속 속도(Ctrl / LB): %d m/s",L"Скорость замедления (Ctrl / LB): %d м/с",L"減速速度（Ctrl / LB）：%d 公尺/秒"}[index];
+    case Id::freecam_range: return std::array{L"활동 범위: %d m",L"Дальность: %d м",L"活動範圍：%d 公尺"}[index];
+    case Id::freecam_hint_keyboard: return std::array{L"WASD 이동 · Q/E 상승/하강 · Shift 가속 · Ctrl 감속\n마우스로 시점 · %ls 전환 · Esc 종료",L"WASD — движ. · Q/E — вверх/вниз · Shift — ускор. · Ctrl — зам.\nМышь — обзор · %ls — перекл. · Esc — выход",L"WASD 移動 · Q/E 升降 · Shift 加速 · Ctrl 減速\n滑鼠控制方向 · %ls 切換 · Esc 退出"}[index];
+    case Id::freecam_hint_gamepad: return std::array{L"왼쪽 스틱 이동 · 오른쪽 스틱 시점 · RT/LT 상승/하강\nRB 가속 · LB 감속 · %ls 전환 · B 종료",L"Левый стик — движ. · правый — обзор · RT/LT — верх/низ\nRB — ускор. · LB — замедл. · %ls — перекл. · B — выход",L"左搖桿移動 · 右搖桿視角 · RT/LT 升降\nRB 加速 · LB 減速 · %ls 切換 · B 退出"}[index];
+    case Id::freecam_keys_title: return std::array{L"자유 시점 조작",L"Управление свободной камерой",L"自由視角按鍵"}[index];
+    case Id::freecam_pad_xbox_1: return std::array{L"왼쪽 스틱 이동 · 오른쪽 스틱 시점 · RT/LT 상승/하강",L"Левый стик — движ. · правый — обзор · RT/LT — верх/низ",L"左搖桿移動 · 右搖桿視角 · RT/LT 升降"}[index];
+    case Id::freecam_pad_xbox_2: return std::array{L"RB 가속 · LB 감속 · %ls 전환 · B 종료",L"RB — ускор. · LB — замедл. · %ls — перекл. · B — выход",L"RB 加速 · LB 減速 · %ls 切換 · B 退出"}[index];
+    case Id::freecam_pad_ps_1: return std::array{L"왼쪽 스틱 이동 · 오른쪽 스틱 시점 · R2/L2 상승/하강",L"Левый стик — движ. · правый — обзор · R2/L2 — верх/низ",L"左搖桿移動 · 右搖桿視角 · R2/L2 升降"}[index];
+    case Id::freecam_pad_ps_2: return std::array{L"R1 가속 · L1 감속 · %ls 전환 · ○ 종료",L"R1 — ускор. · L1 — замедл. · %ls — перекл. · ○ — выход",L"R1 加速 · L1 減速 · %ls 切換 · ○ 退出"}[index];
+    case Id::freecam_pad_record_help: return std::array{L"패드 버튼 입력 (최대 2개 동시), Start로 취소",L"Нажмите кнопку геймпада (до двух), Start — отмена",L"按手把按鍵錄入（可同時按兩個），按 Start 取消"}[index];
+    case Id::freecam_notice_entered: return std::array{L"자유 시점이 활성화되었습니다",L"Свободная камера включена",L"自由視角已啟用"}[index];
+    case Id::freecam_notice_exited: return std::array{L"자유 시점이 해제되었습니다",L"Свободная камера выключена",L"已退出自由視角"}[index];
+    case Id::freecam_notice_unavailable: return std::array{L"자유 시점을 사용할 수 없습니다",L"Свободная камера недоступна",L"自由視角不可用"}[index];
+    case Id::freecam_env_unknown: return std::array{L"현재 모드",L"Текущий режим",L"目前模式"}[index];
+    case Id::freecam_env_open_world: return std::array{L"오픈 월드",L"Открытый мир",L"大世界"}[index];
+    case Id::freecam_env_story: return std::array{L"스토리 모드",L"Сюжетный режим",L"劇情模式"}[index];
+    case Id::freecam_env_cutscene: return std::array{L"컷신 모드",L"Катсцена",L"過場模式"}[index];
+    case Id::freecam_env_special_camera: return std::array{L"특수 카메라 모드",L"Особый ракурс",L"特殊鏡頭模式"}[index];
+    case Id::freecam_env_special_character: return std::array{L"특수 캐릭터 모드",L"Особый персонаж",L"特殊角色模式"}[index];
+    case Id::freecam_env_menu: return std::array{L"메뉴 모드",L"Меню",L"介面模式"}[index];
+    case Id::freecam_env_loading: return std::array{L"로딩 중",L"Загрузка",L"載入中"}[index];
+    case Id::freecam_env_not_ready: return std::array{L"준비 중",L"Не готово",L"未就緒"}[index];
     default:return entries[static_cast<size_t>(id)][1];
     }
+}
+inline Id freecam_environment_id(int environment){
+    switch(environment){
+    case 1:return Id::freecam_env_open_world;
+    case 2:return Id::freecam_env_story;
+    case 3:return Id::freecam_env_cutscene;
+    case 4:return Id::freecam_env_special_camera;
+    case 5:return Id::freecam_env_special_character;
+    case 6:return Id::freecam_env_menu;
+    case 7:return Id::freecam_env_loading;
+    case 8:return Id::freecam_env_not_ready;
+    default:return Id::freecam_env_unknown;
+    }
+}
+inline std::wstring freecam_notice_label(int kind,int environment,int language){
+    const int lang=std::clamp(language,0,5);
+    const auto environment_label=get(freecam_environment_id(environment),lang);
+    const auto message=get(kind==2?Id::freecam_notice_exited:kind==3?Id::freecam_notice_unavailable:Id::freecam_notice_entered,lang);
+    std::wstring label;
+    if(environment_label&&*environment_label){label=environment_label;label+=L" • ";}
+    label+=message?message:L"";
+    return label;
 }
 }

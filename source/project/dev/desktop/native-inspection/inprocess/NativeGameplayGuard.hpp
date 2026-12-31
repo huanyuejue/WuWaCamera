@@ -81,4 +81,9 @@ inline bool same_identity(const State& a,const State& b) {
     return a.manager==b.manager && a.target==b.target && a.pawn_vtable==b.pawn_vtable &&
         a.pawn_class==b.pawn_class && a.target_vtable==b.target_vtable && a.target_class==b.target_class;
 }
+// I admit the story-dialogue camera by its verified scripted-camera class while input remains unlocked and no camera transition is running.
+inline bool realtime_story_view(const State& state,uintptr_t base){
+    return state.readable&&!state.allowed&&!state.pending&&state.ignore_move==0&&state.ignore_look==0&&
+        state.target_vtable==base+wuwa_client::from_cn(0x8aed8e0);
+}
 }

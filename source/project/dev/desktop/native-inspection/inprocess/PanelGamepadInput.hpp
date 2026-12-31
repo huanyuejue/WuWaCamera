@@ -7,6 +7,7 @@
 
 namespace wuwa_panel_pad {
 inline std::atomic<bool> playstation{};
+inline std::atomic<WORD> observed_buttons{};
 inline constexpr WORD camera_chord=XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_LEFT_THUMB;
 inline constexpr WORD hud_chord=XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_THUMB;
 class RevealHold {

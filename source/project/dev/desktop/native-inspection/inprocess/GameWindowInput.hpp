@@ -12,6 +12,7 @@
 #include "AttackPreviewInput.hpp"
 #include "PanelGamepadInput.hpp"
 #include "PsTouchpad.hpp"
+#include "FreeCamera.hpp"
 #ifdef WUWA_BODY_MOVE_ARBITRATION
 #include "BodyMoveInput.hpp"
 #endif
@@ -343,12 +344,38 @@ inline void poll_hud_shortcuts(Context& ctx,const wuwa_settings::Values& v,uint6
         wuwa_settings::hud_reveal_until=now+5000;
     }
 }
+inline void publish_freecam_hid(Context& ctx,uint64_t now,bool allowed,WORD buttons,bool connected){
+    wuwa_freecam::PadObservation observation{};
+    observation.tick=now;observation.buttons=buttons;observation.enter_allowed=allowed;
+    observation.connected=connected;observation.playstation=connected||wuwa_panel_pad::playstation.load();
+    if(connected){
+        const auto axes=ctx.touchpad_.axes();
+        auto scale16=[](int value){return std::clamp(value,-32768,32767);};
+        observation.lx=scale16((axes.lx-128)*257);
+        observation.ly=scale16((128-axes.ly)*257);
+        observation.rx=scale16((axes.rx-128)*257);
+        observation.ry=scale16((128-axes.ry)*257);
+        observation.lt=axes.lt;observation.rt=axes.rt;
+    }
+    wuwa_freecam::freecam.observe_hid(observation);
+}
 inline void poll_settings_gamepad(Context& ctx,HWND window){
     using namespace wuwa_panel_pad;
     const auto now=GetTickCount64();
     const auto v=wuwa_settings::store.get();
+    wuwa_freecam_banner::poll(window);
     const bool foreground=ctx.foreground();
     const bool allowed=foreground&&!ctx.panel_open();
+    if(wuwa_freecam::freecam.active()){
+        // I keep the upstream HID reader alive for the independent freecam controller without exposing panel gestures.
+        if(foreground)ctx.touchpad_.poll(now,false);
+        else ctx.touchpad_.close();
+        publish_freecam_hid(ctx,now,allowed,ctx.touchpad_.buttons(),ctx.touchpad_.connected());
+        ctx.panel_chord_.cancel();ctx.hud_chord_.cancel();ctx.reveal_hold_.update(true,false,0);
+        ctx.hud_hide_key_down_=async_hud_binding_down(wuwa_settings::keyboard_binding_at(v,3));
+        wuwa_settings::hud_reveal_until=0;wuwa_settings::gamepad_tap_time=0;
+        return;
+    }
     const bool hud=allowed&&v.immersive_hud&&v.hud_shortcuts;
     bool disconnected=false;
     const WORD xbox=ctx.gamepad_.poll(&disconnected);
@@ -376,7 +403,11 @@ inline void poll_settings_gamepad(Context& ctx,HWND window){
     }
     const WORD buttons=ctx.sony_active_?sony:xbox;
     ctx.last_buttons_=buttons;
+    wuwa_panel_pad::observed_buttons.store(buttons,std::memory_order_relaxed);
     if(ctx.sony_active_)disconnected=!ctx.touchpad_.connected();
+    const WORD hid_buttons=ctx.sony_active_?sony:0;
+    const bool hid_connected=ctx.touchpad_.connected()&&(ctx.sony_active_||playstation.load()||!ctx.gamepad_.connected);
+    publish_freecam_hid(ctx,now,allowed,hid_buttons,hid_connected);
     const auto gesture=ctx.panel_chord_.update(buttons,camera_chord,allowed&&!disconnected,now);
     const auto xbox_hud=ctx.hud_chord_.update(buttons,hud_chord,hud&&!disconnected&&!ctx.sony_active_,now);
     if(!allowed||!wuwa_settings::gamepad_cycle_allowed.load())wuwa_settings::gamepad_tap_time=0;
@@ -398,7 +429,12 @@ inline bool restore_on_owner(Context& ctx) {
     settings_owner=nullptr;
 #ifdef WUWA_SETTINGS_PANEL
     if(ctx.window.load())KillTimer(ctx.window.load(),gamepad_timer);
+    wuwa_freecam_banner::hide();
+    wuwa_settings::freecam_notice_kind.store(0,std::memory_order_release);
+    wuwa_settings::freecam_notice_until_ms.store(0,std::memory_order_release);
     cancel_panel_gestures(ctx);
+    wuwa_freecam::freecam.abort();
+    wuwa_settings::hud_freecam_hide.store(false,std::memory_order_release);
     wuwa_settings::hud_hide_all_active=false;
     wuwa_overlay_panel::state.owner(nullptr);
     ctx.panel.destroy();
@@ -431,6 +467,10 @@ inline LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM dat
 #endif
             const bool key_down=message==WM_KEYDOWN || message==WM_SYSKEYDOWN;
 #ifdef WUWA_SETTINGS_PANEL
+            if(wuwa_freecam::freecam.on_window_message(message,key,data,ctx->foreground()&&!ctx->panel_open()&&ctx->enabled.load())){
+                if(message==WM_INPUT)return DefWindowProcW(window,message,key,data);
+                return 0;
+            }
             if(key_down||message==WM_MOUSEWHEEL||message==WM_MOUSEHWHEEL||message==WM_LBUTTONDOWN||
                message==WM_RBUTTONDOWN||message==WM_MBUTTONDOWN||message==WM_XBUTTONDOWN||
                message==WM_LBUTTONDBLCLK||message==WM_RBUTTONDBLCLK||message==WM_MBUTTONDBLCLK||message==WM_XBUTTONDBLCLK)

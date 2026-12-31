@@ -15,6 +15,42 @@
 #include "ShoulderViewPolicy.hpp"
 
 namespace wuwa_settings {
+inline constexpr int freecam_toggle_default_buttons=XINPUT_GAMEPAD_LEFT_THUMB|XINPUT_GAMEPAD_RIGHT_THUMB;
+inline constexpr int gamepad_binding_allowed=XINPUT_GAMEPAD_DPAD_UP|XINPUT_GAMEPAD_DPAD_DOWN|XINPUT_GAMEPAD_DPAD_LEFT|XINPUT_GAMEPAD_DPAD_RIGHT|
+    XINPUT_GAMEPAD_BACK|XINPUT_GAMEPAD_LEFT_THUMB|XINPUT_GAMEPAD_RIGHT_THUMB|XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_SHOULDER|
+    XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_B|XINPUT_GAMEPAD_X|XINPUT_GAMEPAD_Y;
+inline bool valid_gamepad_binding(int mask){
+    if(!mask||(mask&~gamepad_binding_allowed)!=0)return false;
+    int count=0;for(int value=mask;value;value&=value-1)++count;
+    return count>=1&&count<=2;
+}
+inline bool valid_freecam_keyboard_binding(wuwa_keys::Binding value){
+    if(!wuwa_keys::valid_cycle_binding(value))return false;
+    const auto key=value.key;
+    return key!='W'&&key!='A'&&key!='S'&&key!='D'&&key!='Q'&&key!='E'&&key!=VK_SHIFT&&key!=VK_CONTROL;
+}
+inline bool valid_freecam_gamepad_binding(int mask){
+    if(!valid_gamepad_binding(mask))return false;
+    return (mask&~(XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_SHOULDER))!=0;
+}
+inline std::wstring describe_gamepad_binding(int mask,bool playstation=false){
+    struct Part{int bit;const wchar_t* name;};
+    const Part parts[]{
+        {XINPUT_GAMEPAD_LEFT_SHOULDER,playstation?L"L1":L"LB"},{XINPUT_GAMEPAD_RIGHT_SHOULDER,playstation?L"R1":L"RB"},
+        {XINPUT_GAMEPAD_LEFT_THUMB,L"L3"},{XINPUT_GAMEPAD_RIGHT_THUMB,L"R3"},
+        {XINPUT_GAMEPAD_A,playstation?L"\u00d7":L"A"},{XINPUT_GAMEPAD_B,playstation?L"\u25cb":L"B"},
+        {XINPUT_GAMEPAD_X,playstation?L"\u25a1":L"X"},{XINPUT_GAMEPAD_Y,playstation?L"\u25b3":L"Y"},
+        {XINPUT_GAMEPAD_BACK,playstation?L"Share":L"Back"},{XINPUT_GAMEPAD_DPAD_UP,L"\u2191"},{XINPUT_GAMEPAD_DPAD_DOWN,L"\u2193"},
+        {XINPUT_GAMEPAD_DPAD_LEFT,L"\u2190"},{XINPUT_GAMEPAD_DPAD_RIGHT,L"\u2192"},
+    };
+    std::wstring text;
+    for(const auto& part:parts){
+        if((mask&part.bit)==0)continue;
+        if(!text.empty())text+=L" + ";
+        text+=part.name;
+    }
+    return text.empty()?L"\u2014":text;
+}
 // near_clip_tenths is retained for configuration compatibility only: the panel no longer
 // exposes it, so a saved value keeps applying without ever being rewritten by the UI.
 struct Values {
@@ -86,6 +122,16 @@ struct Values {
     bool hud_shortcuts{};
     int hud_reveal_key{VK_MENU},hud_reveal_modifiers{};
     int hud_hide_key{VK_OEM_3},hud_hide_modifiers{};
+    int freecam_toggle_key{VK_F8},freecam_toggle_modifiers{};
+    int freecam_toggle_pad_buttons{freecam_toggle_default_buttons};
+    bool freecam_story_enabled{false};
+    bool freecam_hide_hud{true};
+    bool freecam_notify{true};
+    int freecam_fov{100};
+    int freecam_speed_mps{8};
+    int freecam_boost_mps{32};
+    int freecam_slow_mps{2};
+    int freecam_range_m{50};
 };
 // I keep the default Alt binding valid while allowing the usual key and modifier combinations.
 inline bool valid_hud_binding(wuwa_keys::Binding value){
@@ -95,25 +141,45 @@ inline wuwa_keys::Binding keyboard_binding_at(const Values& v,int target){
     if(target==1)return {static_cast<uint32_t>(v.settings_key),static_cast<uint32_t>(v.settings_modifiers)};
     if(target==2)return {static_cast<uint32_t>(v.hud_reveal_key),static_cast<uint32_t>(v.hud_reveal_modifiers)};
     if(target==3)return {static_cast<uint32_t>(v.hud_hide_key),static_cast<uint32_t>(v.hud_hide_modifiers)};
+    if(target==4)return {static_cast<uint32_t>(v.freecam_toggle_key),static_cast<uint32_t>(v.freecam_toggle_modifiers)};
     return {static_cast<uint32_t>(v.cycle_key),static_cast<uint32_t>(v.cycle_modifiers)};
 }
 inline bool assign_keyboard_binding_at(Values& v,int target,wuwa_keys::Binding binding){
-    if(target<0||target>3)return false;
-    if(!(target<2?wuwa_keys::valid_cycle_binding(binding):valid_hud_binding(binding)))return false;
-    for(int i=0;i<4;++i){
+    if(target<0||target>4)return false;
+    const bool valid=(target>=2&&target<=3)?valid_hud_binding(binding):target==4?valid_freecam_keyboard_binding(binding):wuwa_keys::valid_cycle_binding(binding);
+    if(!valid)return false;
+    for(int i=0;i<5;++i){
         if(i==target)continue;
-        if(i>=2&&!v.hud_shortcuts)continue;
+        if(i>=2&&i<=3&&!v.hud_shortcuts)continue;
         if(wuwa_keys::same(binding,keyboard_binding_at(v,i)))return false;
     }
     if(target==1){v.settings_key=static_cast<int>(binding.key);v.settings_modifiers=static_cast<int>(binding.modifiers);}
     else if(target==2){v.hud_reveal_key=static_cast<int>(binding.key);v.hud_reveal_modifiers=static_cast<int>(binding.modifiers);}
     else if(target==3){v.hud_hide_key=static_cast<int>(binding.key);v.hud_hide_modifiers=static_cast<int>(binding.modifiers);}
+    else if(target==4){v.freecam_toggle_key=static_cast<int>(binding.key);v.freecam_toggle_modifiers=static_cast<int>(binding.modifiers);}
     else{v.cycle_key=static_cast<int>(binding.key);v.cycle_modifiers=static_cast<int>(binding.modifiers);}
     return true;
 }
+inline bool freecam_binding_conflicts(const Values& v){
+    const auto binding=keyboard_binding_at(v,4);
+    for(int i=0;i<4;++i){
+        if(i>=2&&!v.hud_shortcuts)continue;
+        if(wuwa_keys::same(binding,keyboard_binding_at(v,i)))return true;
+    }
+    return false;
+}
+// I keep the gamepad chord configurable only for the free camera; the panel gestures stay fixed.
+inline bool assign_gamepad_binding_at(Values& v,int target,int mask){
+    if(target!=4||!valid_freecam_gamepad_binding(mask))return false;
+    v.freecam_toggle_pad_buttons=mask;return true;
+}
 inline bool hud_shortcuts_conflict(const Values& v){
-    for(int i=0;i<4;++i)for(int j=i+1;j<4;++j){
-        if(wuwa_keys::same(keyboard_binding_at(v,i),keyboard_binding_at(v,j)))return true;
+    for(int i=0;i<5;++i){
+        if(i>=2&&i<=3&&!v.hud_shortcuts)continue;
+        for(int j=i+1;j<5;++j){
+            if(j>=2&&j<=3&&!v.hud_shortcuts)continue;
+            if(wuwa_keys::same(keyboard_binding_at(v,i),keyboard_binding_at(v,j)))return true;
+        }
     }
     return false;
 }
@@ -140,6 +206,24 @@ inline std::atomic<uint64_t> hud_reveal_until{};
 // Fresh, physically idle samples from the window thread. Zero means unknown or active.
 inline std::atomic<uint64_t> movement_idle_tick{},pad_idle_tick{};
 inline std::atomic<bool> hud_hide_all_active{};
+// I hide the HUD only for the duration of the free camera when its option is enabled.
+inline std::atomic<bool> hud_freecam_hide{};
+enum class FreecamEnvironment : int {
+    unknown=0,open_world=1,story=2,cutscene=3,special_camera=4,special_character=5,menu=6,loading=7,not_ready=8
+};
+inline std::atomic<int> freecam_current_environment{static_cast<int>(FreecamEnvironment::unknown)};
+inline std::atomic<int> freecam_notice_environment{static_cast<int>(FreecamEnvironment::unknown)};
+inline std::atomic<int> freecam_notice_kind{};
+inline std::atomic<uint64_t> freecam_notice_start_ms{},freecam_notice_until_ms{};
+inline void publish_freecam_environment(FreecamEnvironment environment){
+    freecam_current_environment.store(static_cast<int>(environment),std::memory_order_release);
+}
+inline void notify_freecam(int kind,uint64_t now){
+    freecam_notice_environment.store(freecam_current_environment.load(std::memory_order_acquire),std::memory_order_release);
+    freecam_notice_start_ms.store(now,std::memory_order_relaxed);
+    freecam_notice_until_ms.store(now+2200,std::memory_order_release);
+    freecam_notice_kind.store(kind,std::memory_order_release);
+}
 inline std::atomic<bool> idle_cinema_hide_hud{false};
 inline std::atomic<bool> external_cinema_hide_hud{false};
 inline std::atomic<float> idle_cinema_letterbox{0.0f};
@@ -226,6 +310,15 @@ inline Values bounded(Values v) {
     if(!valid_hud_binding({static_cast<uint32_t>(v.hud_hide_key),static_cast<uint32_t>(v.hud_hide_modifiers)})){
         v.hud_hide_key=VK_OEM_3;v.hud_hide_modifiers=0;
     }
+    if(!valid_freecam_keyboard_binding({static_cast<uint32_t>(v.freecam_toggle_key),static_cast<uint32_t>(v.freecam_toggle_modifiers)})){
+        v.freecam_toggle_key=VK_F8;v.freecam_toggle_modifiers=0;
+    }
+    if(!valid_freecam_gamepad_binding(v.freecam_toggle_pad_buttons))v.freecam_toggle_pad_buttons=freecam_toggle_default_buttons;
+    v.freecam_fov=std::clamp(v.freecam_fov,50,140);
+    v.freecam_speed_mps=std::clamp(v.freecam_speed_mps,1,30);
+    v.freecam_boost_mps=std::clamp(v.freecam_boost_mps,1,100);
+    v.freecam_slow_mps=std::clamp(v.freecam_slow_mps,1,20);
+    v.freecam_range_m=std::clamp(v.freecam_range_m,10,100);
     v.shoulder_lateral_cm=std::clamp(v.shoulder_lateral_cm,0,60);
     v.soaring_intensity=std::clamp(v.soaring_intensity,0,150);
     v.mecha_intensity=std::clamp(v.mecha_intensity,0,150);
@@ -242,6 +335,12 @@ inline Values bounded(Values v) {
     else if(v.combat_view_mode!=0&&!v.combat_original)v.combat_view_mode=0;
     v.fp_headbob_strength=std::clamp(v.fp_headbob_strength,0,100);
     // I never keep the shortcut layer active with overlapping bindings.
+    if(freecam_binding_conflicts(v)){
+        v.freecam_toggle_key=VK_F8;v.freecam_toggle_modifiers=0;v.freecam_toggle_pad_buttons=freecam_toggle_default_buttons;
+    }
+    if(freecam_binding_conflicts(v)){
+        v.cycle_key='Z';v.cycle_modifiers=0;v.settings_key=0x7a;v.settings_modifiers=0;
+    }
     if(v.hud_shortcuts&&hud_shortcuts_conflict(v))v.hud_shortcuts=false;
     return v;
 }
@@ -293,7 +392,8 @@ public:
     Values active() const {std::scoped_lock lock(mutex_);return effective(selected());}
     int hud_flags() const {
         const bool reveal=GetTickCount64()<hud_reveal_until.load(std::memory_order_relaxed);
-        const bool hide_all=hud_hide_all_active.load(std::memory_order_relaxed);
+        const bool freecam_hide=hud_freecam_hide.load(std::memory_order_relaxed);
+        const bool hide_all=hud_hide_all_active.load(std::memory_order_relaxed)||freecam_hide;
         const bool hide_all_fade=hide_all&&!reveal;
         const bool cinema=idle_cinema_hide_hud.load(std::memory_order_relaxed)||
             external_cinema_hide_hud.load(std::memory_order_relaxed)||hide_all_fade;
@@ -304,6 +404,8 @@ public:
             flags&=~(1<<15);
             flags|=hud_flag_temporary_reveal;
         }
+        // I enable the managed HUD layer for the free camera fade even when immersive HUD itself is disabled.
+        if(freecam_hide)flags|=1;
         return flags;
     }
     void set(Values v) {
@@ -384,6 +486,18 @@ public:
         values_.hud_reveal_modifiers=read(L"HudRevealModifiers",0,0,7);
         values_.hud_hide_key=read(L"HudHideKey",VK_OEM_3);
         values_.hud_hide_modifiers=read(L"HudHideModifiers",0,0,7);
+        values_.freecam_toggle_key=read(L"FreecamToggleKey",VK_F8,0,255);
+        values_.freecam_toggle_modifiers=read(L"FreecamToggleModifiers",0,0,7);
+        values_.freecam_toggle_pad_buttons=read(L"FreecamTogglePadButtons",freecam_toggle_default_buttons,0,0xffff);
+        values_.freecam_story_enabled=read(L"FreecamStoryEnabled",0)!=0;
+        values_.freecam_hide_hud=read(L"FreecamHideHud",1)!=0;
+        values_.freecam_notify=read(L"FreecamNotify",1)!=0;
+        values_.freecam_fov=read(L"FreecamFOV",values_.fov?values_.fov:100,50,140);
+        values_.freecam_speed_mps=read(L"FreecamSpeedMps",defaults.freecam_speed_mps,1,30);
+        values_.freecam_boost_mps=read(L"FreecamBoostMps",defaults.freecam_boost_mps,1,100);
+        values_.freecam_slow_mps=read(L"FreecamSlowMps",defaults.freecam_slow_mps,1,20);
+        values_.freecam_range_m=read(L"FreecamRangeM",defaults.freecam_range_m,10,100);
+        hud_freecam_hide.store(false,std::memory_order_relaxed);
         values_=bounded(values_);
         if(!values_.hud_shortcuts||!values_.immersive_hud){
             hud_reveal_until=0;
@@ -475,6 +589,17 @@ public:
             WritePrivateProfileStringW(L"FirstPerson",L"HudRevealModifiers",std::to_wstring(values_.hud_reveal_modifiers).c_str(),path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"HudHideKey",std::to_wstring(values_.hud_hide_key).c_str(),path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"HudHideModifiers",std::to_wstring(values_.hud_hide_modifiers).c_str(),path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"FreecamToggleKey",std::to_wstring(values_.freecam_toggle_key).c_str(),path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"FreecamToggleModifiers",std::to_wstring(values_.freecam_toggle_modifiers).c_str(),path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"FreecamTogglePadButtons",std::to_wstring(values_.freecam_toggle_pad_buttons).c_str(),path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"FreecamStoryEnabled",values_.freecam_story_enabled?L"1":L"0",path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"FreecamHideHud",values_.freecam_hide_hud?L"1":L"0",path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"FreecamNotify",values_.freecam_notify?L"1":L"0",path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"FreecamFOV",std::to_wstring(values_.freecam_fov).c_str(),path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"FreecamSpeedMps",std::to_wstring(values_.freecam_speed_mps).c_str(),path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"FreecamBoostMps",std::to_wstring(values_.freecam_boost_mps).c_str(),path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"FreecamSlowMps",std::to_wstring(values_.freecam_slow_mps).c_str(),path_.c_str()) &&
+            WritePrivateProfileStringW(L"FirstPerson",L"FreecamRangeM",std::to_wstring(values_.freecam_range_m).c_str(),path_.c_str()) &&
             WritePrivateProfileStringW(L"FirstPerson",L"DefaultsVersion",L"4",path_.c_str());
     }
 };
